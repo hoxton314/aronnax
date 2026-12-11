@@ -44,6 +44,7 @@
 #include "nemo-window-manage-views.h"
 #include "nemo-window-bookmarks.h"
 #include "nemo-window-slot.h"
+#include "aronnax-picker.h"
 #include "nemo-window-menus.h"
 #include "nemo-icon-view.h"
 #include "nemo-list-view.h"
@@ -990,7 +991,9 @@ nemo_window_view_visible (NemoWindow *window,
 		}
 	}
 
-	nemo_window_pane_grab_focus (window->details->active_pane);
+	if (!aronnax_picker_keeps_focus (GTK_WINDOW (window))) {
+		nemo_window_pane_grab_focus (window->details->active_pane);
+	}
 
 	/* All slots and panes visible, show window */
 	gtk_widget_show (GTK_WIDGET (window));
@@ -1846,7 +1849,9 @@ nemo_window_connect_content_view (NemoWindow *window,
         nemo_window_sync_view_type (window);
     }
 
-	nemo_view_grab_focus (view);
+	if (!aronnax_picker_keeps_focus (GTK_WINDOW (window))) {
+		nemo_view_grab_focus (view);
+	}
 }
 
 void

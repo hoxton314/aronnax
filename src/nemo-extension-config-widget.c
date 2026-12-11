@@ -147,7 +147,7 @@ detect_extensions (NemoExtensionConfigWidget *widget)
 {
     gchar *out = NULL;
 
-    if (g_spawn_command_line_sync (LIBEXECDIR "/nemo-extensions-list",
+    if (g_spawn_command_line_sync (LIBEXECDIR "/" NEMO_APP_NAME "-extensions-list",
                                    &out,
                                    NULL,
                                    NULL,
@@ -357,7 +357,7 @@ on_restart_clicked (GtkWidget *button, NemoExtensionConfigWidget *widget)
      * not be possible or exceedingly tedious, but we can cover the default view in
      * each window. */
 
-    g_spawn_command_line_async ("sh -c \"nemo --quit && sleep 1 && nemo\"", NULL);
+    g_spawn_command_line_async ("sh -c \"" NEMO_APP_NAME " --quit && sleep 1 && " NEMO_APP_NAME "\"", NULL);
 }
 
 static void

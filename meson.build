@@ -1,7 +1,14 @@
 # Meson build file
 
 # https://github.com/linuxmint/nemo
-project('nemo', 'c', version : '6.8.6', meson_version : '>=0.64.0')
+# Aronnax has its own version (tags vX.Y.Z); based on Nemo 6.8.6.
+project('aronnax', 'c', version : '0.1.0', meson_version : '>=0.64.0')
+
+# Aronnax is a Nemo fork that installs side by side with Nemo: everything that
+# lands on the system (binaries, data dirs, schemas, D-Bus names, libraries)
+# uses this name. C identifiers and source files keep the nemo_ prefix so
+# upstream changes keep merging cleanly.
+app_name = 'aronnax'
 
 # 1. If the library code has changed at all since last release, then increment revision.
 # 2. If any interfaces have been added, then increment current and set revision to 0.
@@ -162,7 +169,9 @@ pango = dependency('pango', version: '>=1.44.0')
 enableEmptyView = get_option('empty_view')
 conf.set10('ENABLE_EMPTY_VIEW', enableEmptyView)
 
+# Translations still come from upstream's 'nemo' gettext domain.
 conf.set_quoted('GETTEXT_PACKAGE', 'nemo')
+conf.set_quoted('NEMO_APP_NAME', app_name)
 conf.set_quoted('LOCALE_DIR',  join_paths(get_option('prefix'), get_option('localedir')))
 conf.set_quoted('LOCALEDIR',   join_paths(get_option('prefix'), get_option('localedir')))
 conf.set('ENABLE_NLS', cc.has_header('libintl.h'))
@@ -178,16 +187,16 @@ configure_file(
 ################################################################################
 
 rootInclude = include_directories('.')
-nemoDataPath      = join_paths(get_option('prefix'), get_option('datadir'), 'nemo')
+nemoDataPath      = join_paths(get_option('prefix'), get_option('datadir'), app_name)
 libExecPath       = join_paths(get_option('prefix'), get_option('libexecdir'))
 # Keep this constant, in case some extensions are behind in being updated...
-nemoExtensionPath = join_paths(get_option('prefix'), get_option('libdir'), 'nemo', 'extensions-3.0')
+nemoExtensionPath = join_paths(get_option('prefix'), get_option('libdir'), app_name, 'extensions-3.0')
 
 nemo_definitions =  [
   '-DNEMO_DATADIR="@0@"'.format(nemoDataPath),
   '-DNEMO_EXTENSIONDIR="@0@"'.format(nemoExtensionPath),
   '-DLIBEXECDIR="@0@"'.format(libExecPath),
-  '-DG_LOG_DOMAIN="Nemo"'
+  '-DG_LOG_DOMAIN="Aronnax"',
 ]
 
 subdir('cut-n-paste-code/libegg')
@@ -199,7 +208,9 @@ subdir('libnemo-extension')
 subdir('libnemo-private')
 # subdir('po')
 subdir('src')
-subdir('search-helpers')
+if get_option('search_helpers')
+  subdir('search-helpers')
+endif
 subdir('test')
 subdir('docs')
 subdir('action-layout-editor')

@@ -461,20 +461,20 @@ nemo_global_preferences_init (void)
 
 	initialized = TRUE;
 
-	nemo_preferences = g_settings_new("org.nemo.preferences");
-	nemo_window_state = g_settings_new("org.nemo.window-state");
-	nemo_icon_view_preferences = g_settings_new("org.nemo.icon-view");
-	nemo_list_view_preferences = g_settings_new("org.nemo.list-view");
-	nemo_compact_view_preferences = g_settings_new("org.nemo.compact-view");
-	nemo_desktop_preferences = g_settings_new("org.nemo.desktop");
+	nemo_preferences = g_settings_new("org.aronnax.preferences");
+	nemo_window_state = g_settings_new("org.aronnax.window-state");
+	nemo_icon_view_preferences = g_settings_new("org.aronnax.icon-view");
+	nemo_list_view_preferences = g_settings_new("org.aronnax.list-view");
+	nemo_compact_view_preferences = g_settings_new("org.aronnax.compact-view");
+	nemo_desktop_preferences = g_settings_new("org.aronnax.desktop");
     /* Some settings such as show hidden files are shared between Nautilus and GTK file chooser */
     gtk_filechooser_preferences = g_settings_new_with_path ("org.gtk.Settings.FileChooser",
                                                             "/org/gtk/settings/file-chooser/");
-	nemo_tree_sidebar_preferences = g_settings_new("org.nemo.sidebar-panels.tree");
-    nemo_plugin_preferences = g_settings_new("org.nemo.plugins");
-    nemo_menu_config_preferences = g_settings_new("org.nemo.preferences.menu-config");
-    nemo_search_preferences = g_settings_new("org.nemo.search");
-    nemo_preview_pane_preferences = g_settings_new("org.nemo.preview-pane");
+	nemo_tree_sidebar_preferences = g_settings_new("org.aronnax.sidebar-panels.tree");
+    nemo_plugin_preferences = g_settings_new("org.aronnax.plugins");
+    nemo_menu_config_preferences = g_settings_new("org.aronnax.preferences.menu-config");
+    nemo_search_preferences = g_settings_new("org.aronnax.search");
+    nemo_preview_pane_preferences = g_settings_new("org.aronnax.preview-pane");
 	gnome_lockdown_preferences = g_settings_new("org.cinnamon.desktop.lockdown");
 	gnome_background_preferences = g_settings_new("org.cinnamon.desktop.background");
 	gnome_media_handling_preferences = g_settings_new("org.cinnamon.desktop.media-handling");

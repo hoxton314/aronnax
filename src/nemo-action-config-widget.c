@@ -359,7 +359,7 @@ static void
 on_open_folder_clicked (GtkWidget *button, NemoActionConfigWidget *widget)
 {
     gchar *path = NULL;
-    path = g_build_filename (g_get_user_data_dir (), "nemo", "actions", NULL);
+    path = g_build_filename (g_get_user_data_dir (), NEMO_APP_NAME, "actions", NULL);
     GFile *location = g_file_new_for_path (path);
 
     nemo_application_open_location (nemo_application_get_singleton (),
@@ -375,7 +375,7 @@ on_open_folder_clicked (GtkWidget *button, NemoActionConfigWidget *widget)
 static void
 on_layout_editor_clicked (GtkWidget *button, NemoActionConfigWidget *widget)
 {
-    g_spawn_command_line_async ("nemo-action-layout-editor", NULL);
+    g_spawn_command_line_async (NEMO_APP_NAME "-action-layout-editor", NULL);
 }
 
 static void

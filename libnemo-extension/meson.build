@@ -42,7 +42,7 @@ nemo_extension_incdir = include_directories('.')
 
 nemo_extension_deps = [ glib, gtk ]
 
-nemo_extension_lib = shared_library('nemo-extension',
+nemo_extension_lib = shared_library(app_name + '-extension',
   nemo_extension_sources + nemo_i18n_header,
   dependencies: nemo_extension_deps,
   include_directories: [ rootInclude, ],
@@ -52,7 +52,7 @@ nemo_extension_lib = shared_library('nemo-extension',
 )
 
 install_headers(nemo_extension_headers,
-  subdir: join_paths('nemo', 'libnemo-extension')
+  subdir: join_paths(app_name, 'libnemo-extension')
 )
 
 nemo_extension = declare_dependency(
@@ -68,21 +68,23 @@ typelibdir = go_intr.get_variable(pkgconfig: 'typelibdir',
 gnome.generate_gir(nemo_extension_lib,
   sources: nemo_extension_sources + nemo_extension_headers,
   nsversion: '3.0',
-  namespace: 'Nemo',
-  export_packages: 'libnemo-extension',
+  namespace: 'Aronnax',
+  identifier_prefix: 'Nemo',
+  symbol_prefix: 'nemo',
+  export_packages: 'lib' + app_name + '-extension',
   includes: [ 'Gtk-3.0', 'Gio-2.0', 'GLib-2.0', ],
   include_directories: [ rootInclude, ],
   install_dir_typelib: typelibdir,
   install: true,
 )
 
-pkgconfig.generate(filebase: 'libnemo-extension',
-  name: 'libnemo-extension',
-  description: 'A library to create Nemo view extensions',
+pkgconfig.generate(filebase: 'lib' + app_name + '-extension',
+  name: 'lib' + app_name + '-extension',
+  description: 'A library to create Aronnax view extensions',
   version: meson.project_version(),
   requires: [ 'gio-2.0', 'glib-2.0', 'gtk+-3.0' ],
   libraries: nemo_extension_lib,
-  subdirs: 'nemo',
-  variables: 'extensiondir=${libdir}/@0@/@1@'.format('nemo', 'extensions-3.0'),
+  subdirs: app_name,
+  variables: 'extensiondir=${libdir}/@0@/@1@'.format(app_name, 'extensions-3.0'),
 )
 
