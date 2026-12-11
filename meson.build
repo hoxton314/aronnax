@@ -10,6 +10,11 @@ project('aronnax', 'c', version : '0.1.1', meson_version : '>=0.64.0')
 # upstream changes keep merging cleanly.
 app_name = 'aronnax'
 
+# Version of the Nemo extension API libaronnax-extension provides. Extensions
+# check it (e.g. libnemo-extension >= 2.0.0), so it follows the Nemo release
+# Aronnax is based on, not Aronnax's own version.
+nemo_api_version = '6.8.6'
+
 # 1. If the library code has changed at all since last release, then increment revision.
 # 2. If any interfaces have been added, then increment current and set revision to 0.
 # Interface break is not allowed.
