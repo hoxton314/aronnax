@@ -73,6 +73,7 @@ gboolean       aronnax_picker_should_show_file   (GtkWindow *window, NemoFile *f
 gboolean       aronnax_picker_handle_activation  (GtkWindow *window, GList *files);
 void           aronnax_picker_selection_changed  (GtkWindow *window, GList *selection);
 gboolean       aronnax_picker_keeps_focus        (GtkWindow *window);
+gboolean       aronnax_picker_is_picker_window   (GtkWindow *window);
 
 G_END_DECLS
 

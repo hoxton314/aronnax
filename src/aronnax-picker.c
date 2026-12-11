@@ -25,8 +25,11 @@
 
 #include "nemo-application.h"
 #include "nemo-window.h"
+#include "nemo-window-private.h"
 #include "nemo-window-slot.h"
 #include "nemo-view.h"
+
+#include <libnemo-private/nemo-global-preferences.h>
 
 #include <glib/gi18n.h>
 
@@ -330,6 +333,57 @@ file_to_local (GFile *file)
     return g_object_ref (file);
 }
 
+#define PICKER_WINDOW_KEY "aronnax-picker-window"
+#define PICKER_MAX_SCREEN_FRACTION 0.8
+
+static void
+save_picker_size (NemoWindow *window)
+{
+    GdkWindow *gdk_window = gtk_widget_get_window (GTK_WIDGET (window));
+    gint width, height;
+
+    if (gdk_window == NULL ||
+        (gdk_window_get_state (gdk_window) & (GDK_WINDOW_STATE_MAXIMIZED |
+                                              GDK_WINDOW_STATE_FULLSCREEN |
+                                              GDK_WINDOW_STATE_TILED))) {
+        return;
+    }
+
+    gtk_window_get_size (GTK_WINDOW (window), &width, &height);
+    g_settings_set (nemo_window_state, "picker-size", "(ii)", width, height);
+}
+
+/* Pickers get their own size instead of the navigation window geometry, which
+ * is often a maximized or very wide window. */
+static void
+apply_picker_size (NemoWindow *window)
+{
+    GdkDisplay *display = gtk_widget_get_display (GTK_WIDGET (window));
+    GdkMonitor *monitor = gdk_display_get_primary_monitor (display);
+    gint width, height;
+
+    g_settings_get (nemo_window_state, "picker-size", "(ii)", &width, &height);
+
+    if (monitor == NULL && gdk_display_get_n_monitors (display) > 0) {
+        monitor = gdk_display_get_monitor (display, 0);
+    }
+
+    if (monitor != NULL) {
+        GdkRectangle area;
+
+        gdk_monitor_get_workarea (monitor, &area);
+        width = MIN (width, (gint) (area.width * PICKER_MAX_SCREEN_FRACTION));
+        height = MIN (height, (gint) (area.height * PICKER_MAX_SCREEN_FRACTION));
+    }
+
+    width = MAX (width, NEMO_WINDOW_MIN_WIDTH);
+    height = MAX (height, NEMO_WINDOW_MIN_HEIGHT);
+
+    gtk_window_unmaximize (GTK_WINDOW (window));
+    gtk_window_set_default_size (GTK_WINDOW (window), width, height);
+    gtk_window_resize (GTK_WINDOW (window), width, height);
+}
+
 static void
 picker_finish (AronnaxPicker *picker, AronnaxPickerResponse response, GList *files)
 {
@@ -349,6 +403,7 @@ picker_finish (AronnaxPicker *picker, AronnaxPickerResponse response, GList *fil
     g_object_ref (picker);
 
     if (window != NULL) {
+        save_picker_size (window);
         g_signal_handlers_disconnect_by_data (window, picker);
         g_object_set_data (G_OBJECT (window), PICKER_KEY, NULL);
         gtk_widget_destroy (GTK_WIDGET (window));
@@ -789,6 +844,9 @@ aronnax_picker_show (AronnaxPicker *picker)
 
     picker->window = nemo_application_create_window (app, gdk_screen_get_default ());
     g_object_set_data (G_OBJECT (picker->window), PICKER_KEY, picker);
+    /* Stays set until the window is gone, unlike PICKER_KEY. */
+    g_object_set_data (G_OBJECT (picker->window), PICKER_WINDOW_KEY, GINT_TO_POINTER (TRUE));
+    apply_picker_size (picker->window);
 
     /* NemoWindow's content is a vertical grid; the bar goes at the bottom. */
     grid = gtk_bin_get_child (GTK_BIN (picker->window));
@@ -928,4 +986,12 @@ aronnax_picker_keeps_focus (GtkWindow *window)
 
     return picker != NULL && picker->name_entry != NULL &&
            gtk_window_get_focus (window) == picker->name_entry;
+}
+
+/* TRUE for windows created as pickers, even after the picker has finished:
+ * their size and maximized state must not overwrite the navigation window's. */
+gboolean
+aronnax_picker_is_picker_window (GtkWindow *window)
+{
+    return window != NULL && g_object_get_data (G_OBJECT (window), PICKER_WINDOW_KEY) != NULL;
 }

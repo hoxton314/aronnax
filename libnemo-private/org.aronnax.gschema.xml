@@ -651,6 +651,11 @@
       <summary>Whether the navigation window should be maximized.</summary>
       <description>Whether the navigation window should be maximized by default.</description>
     </key>
+    <key name="picker-size" type="(ii)">
+      <default>(960, 640)</default>
+      <summary>Size of file picker windows</summary>
+      <description>Width and height of the window used when Aronnax is the file chooser (Open/Save dialogs). It is kept apart from the navigation window geometry.</description>
+    </key>
     <key name="sidebar-width" type="i">
       <default>170</default>
       <summary>Width of the side pane</summary>
