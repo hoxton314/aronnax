@@ -132,6 +132,25 @@ choices_results (GVariant *choices)
     return g_variant_builder_end (&builder);
 }
 
+/* A file:// URI for anything with a local path. g_file_get_uri() can't be used:
+ * with gvfs it turns a FUSE path (/run/user/.../gvfs/smb-share:...) back into
+ * smb://..., which xdg-desktop-portal drops because apps cannot open it. */
+static gchar *
+file_to_uri (GFile *file)
+{
+    g_autofree gchar *path = g_file_get_path (file);
+
+    if (path != NULL) {
+        gchar *uri = g_filename_to_uri (path, NULL, NULL);
+
+        if (uri != NULL) {
+            return uri;
+        }
+    }
+
+    return g_file_get_uri (file);
+}
+
 static void
 on_picker_response (AronnaxPicker *picker, gint response, Handle *handle)
 {
@@ -154,13 +173,13 @@ on_picker_response (AronnaxPicker *picker, gint response, Handle *handle)
 
         for (gint i = 0; folder != NULL && handle->save_files != NULL && handle->save_files[i] != NULL; i++) {
             g_autoptr(GFile) child = g_file_get_child (folder, handle->save_files[i]);
-            g_autofree gchar *uri = g_file_get_uri (child);
+            g_autofree gchar *uri = file_to_uri (child);
 
             g_variant_builder_add (&uris, "s", uri);
         }
     } else {
         for (GList *l = files; l != NULL; l = l->next) {
-            g_autofree gchar *uri = g_file_get_uri (l->data);
+            g_autofree gchar *uri = file_to_uri (l->data);
 
             g_variant_builder_add (&uris, "s", uri);
         }
