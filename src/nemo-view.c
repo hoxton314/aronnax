@@ -30,6 +30,7 @@
 #include <config.h>
 
 #include "nemo-view.h"
+#include "aronnax-picker.h"
 
 #include "nemo-actions.h"
 #include "nemo-desktop-icon-view.h"
@@ -1274,6 +1275,10 @@ nemo_view_activate_files (NemoView *view,
 {
 	char *path;
 
+	if (aronnax_picker_handle_activation (nemo_view_get_containing_window (view), files)) {
+		return;
+	}
+
 	path = get_view_directory (view);
 	nemo_mime_activate_files (nemo_view_get_containing_window (view),
 				      view->details->slot,
@@ -1295,6 +1300,11 @@ nemo_view_activate_file (NemoView *view,
 			     NemoWindowOpenFlags flags)
 {
 	char *path;
+	GList single = { file, NULL, NULL };
+
+	if (aronnax_picker_handle_activation (nemo_view_get_containing_window (view), &single)) {
+		return;
+	}
 
 	path = get_view_directory (view);
 	nemo_mime_activate_file (nemo_view_get_containing_window (view),
@@ -10527,6 +10537,7 @@ nemo_view_notify_selection_changed (NemoView *view)
 	selection = nemo_view_get_selection (view);
 	window = nemo_view_get_containing_window (view);
 	DEBUG_FILES (selection, "Selection changed in window %p", window);
+	aronnax_picker_selection_changed (window, selection);
     nemo_file_list_free (selection);
 
 	view->details->selection_was_removed = FALSE;
@@ -10950,6 +10961,10 @@ nemo_view_should_show_file (NemoView *view, NemoFile *file)
         return FALSE;
     }
 
+    if (!aronnax_picker_should_show_file (nemo_view_get_containing_window (view), file)) {
+        return FALSE;
+    }
+
     return TRUE;
 }
 
@@ -11127,6 +11142,14 @@ nemo_view_clear_filter (NemoView *view)
     nemo_view_apply_filter (view);
 
     NEMO_VIEW_CLASS (G_OBJECT_GET_CLASS (view))->update_filter_text (view, NULL);
+}
+
+void
+nemo_view_refilter (NemoView *view)
+{
+    g_return_if_fail (NEMO_IS_VIEW (view));
+
+    nemo_view_apply_filter (view);
 }
 
 static NemoFilterBar *

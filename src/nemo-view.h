@@ -363,6 +363,7 @@ void                nemo_view_preview_files                    (NemoView        
 void                nemo_view_start_batching_selection_changes (NemoView  *view);
 void                nemo_view_stop_batching_selection_changes  (NemoView  *view);
 void                nemo_view_notify_selection_changed         (NemoView  *view);
+void                nemo_view_refilter                         (NemoView  *view);
 GtkUIManager *      nemo_view_get_ui_manager                   (NemoView  *view);
 NemoDirectory  *nemo_view_get_model                        (NemoView  *view);
 NemoFile       *nemo_view_get_directory_as_file            (NemoView  *view);
