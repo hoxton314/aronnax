@@ -64,6 +64,11 @@ jobs:
     container: archlinux:base-devel
 
     steps:
+      # Without git in the container, checkout downloads a tarball with no .git, and
+      # stage-release.sh needs `git archive`.
+      - name: Install git
+        run: pacman -Syu --noconfirm --needed git
+
       - uses: actions/checkout@v4
 
       - name: Install build dependencies
