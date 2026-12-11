@@ -33,6 +33,15 @@ their gvfs FUSE paths so any app can open them.
 Named after Professor Aronnax, the narrator of *Twenty Thousand Leagues Under the Seas*, who catalogued
 everything Captain Nemo showed him.
 
+### Extensions
+
+Aronnax loads extensions from `/usr/lib/aronnax/extensions-3.0` and links them against `libaronnax-extension`
+(pkg-config `libaronnax-extension`, GIR namespace `Aronnax`). Binary Nemo extensions cannot be loaded as they
+are: they link `libnemo-extension` and would register the same GTypes twice. They build unchanged against
+Aronnax by switching the pkg-config name and install directory. The plan is an `aronnax-extensions`
+repository based on upstream `nemo-extensions` (python, media-columns, fileroller, image-converter, terminal);
+the `dory-extensions` fork was reviewed and adds nothing upstream doesn't have.
+
 Upstream: Nemo
 ====
 Nemo is a free and open-source software and official file manager of the Cinnamon desktop environment. 
