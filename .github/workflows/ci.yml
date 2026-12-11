@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Arch: matches what the AUR package is built and used on.
+    container: archlinux:base-devel
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: .github/scripts/install-deps.sh
+
+      # Same configuration as the PKGBUILD.
+      - name: Build
+        run: |
+          arch-meson . build -D gtk_layer_shell=true
+          meson compile -C build
+
+      # Upstream's tests need a display, installed schemas and are disabled in Nemo's own
+      # packaging too, so CI checks the install instead: the key files are there and nothing
+      # collides with the nemo package.
+      - name: Check the install
+        run: |
+          DESTDIR="$PWD/root" meson install -C build --quiet
+          (cd root && find . \( -type f -o -type l \) | sed 's|^\./||' | sort) > installed.txt
+          pacman -Fy --noconfirm
+          .github/scripts/check-install.sh installed.txt

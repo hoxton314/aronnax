@@ -1,7 +1,8 @@
 # Meson build file
 
 # https://github.com/linuxmint/nemo
-project('aronnax', 'c', version : '6.8.6', meson_version : '>=0.64.0')
+# Aronnax has its own version (tags vX.Y.Z); based on Nemo 6.8.6.
+project('aronnax', 'c', version : '0.1.0', meson_version : '>=0.64.0')
 
 # Aronnax is a Nemo fork that installs side by side with Nemo: everything that
 # lands on the system (binaries, data dirs, schemas, D-Bus names, libraries)
