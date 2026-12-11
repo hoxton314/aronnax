@@ -25,6 +25,7 @@
 #include "config.h"
 
 #include "nemo-window-slot.h"
+#include "aronnax-picker.h"
 
 #include "nemo-actions.h"
 #include "nemo-desktop-window.h"
@@ -323,7 +324,8 @@ view_begin_loading_cb (NemoView       *view,
         nemo_filter_bar_set_text (NEMO_FILTER_BAR (slot->filter_bar), "");
     }
 
-    if (slot == slot->pane->active_slot) {
+    if (slot == slot->pane->active_slot &&
+        !aronnax_picker_keeps_focus (GTK_WINDOW (nemo_window_slot_get_window (slot)))) {
         nemo_view_grab_focus (view);
     }
 }

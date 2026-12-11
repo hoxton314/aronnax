@@ -83,3 +83,11 @@ custom_target('polkit-policy',
 ################################################################################
 
 subdir('icons')
+
+################################################################################
+# xdg-desktop-portal backend: select it in ~/.config/xdg-desktop-portal/<desktop>-portals.conf with
+#   org.freedesktop.impl.portal.FileChooser=aronnax
+
+install_data('aronnax.portal',
+  install_dir: get_option('datadir') / 'xdg-desktop-portal' / 'portals',
+)

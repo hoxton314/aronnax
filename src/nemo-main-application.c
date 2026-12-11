@@ -25,6 +25,7 @@
 #include <config.h>
 
 #include "nemo-main-application.h"
+#include "aronnax-portal.h"
 
 #if ENABLE_EMPTY_VIEW
 #include "nemo-empty-view.h"
@@ -107,6 +108,7 @@ struct _NemoMainApplicationPriv {
 
 	NemoDBusManager *dbus_manager;
 	NemoFreedesktopDBus *fdb_manager;
+	AronnaxPortal *portal;
 
 	gchar *geometry;
 };
@@ -792,6 +794,7 @@ nemo_main_application_finalize (GObject *object)
 
     g_clear_object (&application->priv->dbus_manager);
     g_clear_object (&application->priv->fdb_manager);
+    g_clear_object (&application->priv->portal);
 
     free_search_helpers ();
 
@@ -1140,6 +1143,43 @@ menu_state_changed_callback (NemoMainApplication *self)
 
 }
 
+/* The portal object must be on the bus before org.Aronnax is owned: when
+ * xdg-desktop-portal D-Bus-activates us, its call is the first thing that
+ * arrives. */
+static gboolean
+nemo_main_application_dbus_register (GApplication    *app,
+                                     GDBusConnection *connection,
+                                     const gchar     *object_path,
+                                     GError         **error)
+{
+    NemoMainApplication *self = NEMO_MAIN_APPLICATION (app);
+    g_autoptr(GError) portal_error = NULL;
+
+    if (!G_APPLICATION_CLASS (nemo_main_application_parent_class)->dbus_register (app, connection,
+                                                                                  object_path, error)) {
+        return FALSE;
+    }
+
+    self->priv->portal = aronnax_portal_new (connection, &portal_error);
+    if (self->priv->portal == NULL) {
+        g_warning ("Could not export the file chooser portal: %s", portal_error->message);
+    }
+
+    return TRUE;
+}
+
+static void
+nemo_main_application_dbus_unregister (GApplication    *app,
+                                       GDBusConnection *connection,
+                                       const gchar     *object_path)
+{
+    NemoMainApplication *self = NEMO_MAIN_APPLICATION (app);
+
+    g_clear_object (&self->priv->portal);
+
+    G_APPLICATION_CLASS (nemo_main_application_parent_class)->dbus_unregister (app, connection, object_path);
+}
+
 static void
 nemo_main_application_continue_startup (NemoApplication *app)
 {
@@ -1202,6 +1242,8 @@ nemo_main_application_class_init (NemoMainApplicationClass *class)
     application_class->open = nemo_main_application_open;
     application_class->local_command_line = nemo_main_application_local_command_line;
     application_class->quit_mainloop = nemo_main_application_quit_mainloop;
+    application_class->dbus_register = nemo_main_application_dbus_register;
+    application_class->dbus_unregister = nemo_main_application_dbus_unregister;
 
     nemo_app_class = NEMO_APPLICATION_CLASS (class);
     nemo_app_class->open_location = nemo_main_application_open_location;

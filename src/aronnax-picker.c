@@ -65,7 +65,6 @@ struct _AronnaxPicker {
     GtkWidget *name_entry;
     GtkWidget *accept_button;
     gulong title_handler;
-    gulong destroy_handler;
 
     gboolean finished;
     GList *files; /* GFile* */
@@ -350,8 +349,7 @@ picker_finish (AronnaxPicker *picker, AronnaxPickerResponse response, GList *fil
     g_object_ref (picker);
 
     if (window != NULL) {
-        g_signal_handler_disconnect (window, picker->title_handler);
-        g_signal_handler_disconnect (window, picker->destroy_handler);
+        g_signal_handlers_disconnect_by_data (window, picker);
         g_object_set_data (G_OBJECT (window), PICKER_KEY, NULL);
         gtk_widget_destroy (GTK_WIDGET (window));
     }
@@ -622,6 +620,13 @@ on_window_key_press (GtkWidget *widget, GdkEventKey *event, AronnaxPicker *picke
 }
 
 static void
+on_loading_uri (NemoWindow *window, const gchar *uri, AronnaxPicker *picker)
+{
+    /* The previous folder's selection is stale once we navigate. */
+    update_accept_sensitivity (picker, NULL);
+}
+
+static void
 on_title_changed (GObject *object, GParamSpec *pspec, AronnaxPicker *picker)
 {
     /* NemoWindow retitles itself on every navigation; keep the app's title,
@@ -799,8 +804,9 @@ aronnax_picker_show (AronnaxPicker *picker)
 
     picker->title_handler = g_signal_connect (picker->window, "notify::title",
                                               G_CALLBACK (on_title_changed), picker);
-    picker->destroy_handler = g_signal_connect (picker->window, "destroy",
-                                                G_CALLBACK (on_window_destroy), picker);
+    g_signal_connect (picker->window, "destroy",
+                      G_CALLBACK (on_window_destroy), picker);
+    g_signal_connect (picker->window, "loading-uri", G_CALLBACK (on_loading_uri), picker);
     g_signal_connect (picker->window, "key-press-event", G_CALLBACK (on_window_key_press), picker);
     g_signal_connect_after (picker->window, "realize", G_CALLBACK (on_window_realize), picker);
 
@@ -812,7 +818,7 @@ aronnax_picker_show (AronnaxPicker *picker)
     gtk_window_present (GTK_WINDOW (picker->window));
 
     if (picker->name_entry != NULL) {
-        g_idle_add (focus_name_entry, g_object_ref (picker));
+        focus_name_entry (g_object_ref (picker));
     }
 }
 
@@ -911,4 +917,15 @@ aronnax_picker_selection_changed (GtkWindow *window, GList *selection)
     }
 
     update_accept_sensitivity (picker, selection);
+}
+
+/* TRUE while the user is typing a file name: the view must not take focus
+ * when a folder finishes loading. */
+gboolean
+aronnax_picker_keeps_focus (GtkWindow *window)
+{
+    AronnaxPicker *picker = aronnax_picker_for_window (window);
+
+    return picker != NULL && picker->name_entry != NULL &&
+           gtk_window_get_focus (window) == picker->name_entry;
 }

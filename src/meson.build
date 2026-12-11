@@ -14,8 +14,22 @@ nemoBuiltSources = gnome.gdbus_codegen(
   object_manager: true
 )
 
+portalInterfacesDir = dependency('xdg-desktop-portal').get_variable(pkgconfig: 'interfaces_dir')
+
+aronnaxPortalSources = gnome.gdbus_codegen(
+  'aronnax-portal-generated',
+  sources: [
+    join_paths(portalInterfacesDir, 'org.freedesktop.impl.portal.FileChooser.xml'),
+    join_paths(portalInterfacesDir, 'org.freedesktop.impl.portal.Request.xml'),
+  ],
+  interface_prefix: 'org.freedesktop.impl.portal.',
+  namespace: 'AronnaxImpl',
+)
+
 nemoCommon_sources = [
   dbusBuiltSources,
+  aronnaxPortalSources,
+  'aronnax-portal.c',
   nemoBuiltSources,
   'aronnax-picker.c',
   'nemo-action-config-widget.c',
