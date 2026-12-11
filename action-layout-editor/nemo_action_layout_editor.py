@@ -24,8 +24,8 @@ _ = gettext.gettext
 gresources = Gio.Resource.load(os.path.join(leconfig.PKG_DATADIR, "nemo-action-layout-editor-resources.gresource"))
 gresources._register()
 
-JSON_FILE = Path(GLib.get_user_config_dir()).joinpath("nemo/actions-tree.json")
-USER_ACTIONS_DIR = Path(GLib.get_user_data_dir()).joinpath("nemo/actions")
+JSON_FILE = Path(GLib.get_user_config_dir()).joinpath(leconfig.PACKAGE, "actions-tree.json")
+USER_ACTIONS_DIR = Path(GLib.get_user_data_dir()).joinpath(leconfig.PACKAGE, "actions")
 
 NON_SPICE_UUID_SUFFIX = "@untracked"
 
@@ -192,7 +192,7 @@ class NemoActionsOrganizer(Gtk.Box):
         self.down_button = self.builder.get_object("down_button")
         self.down_button.connect("clicked", self.down_button_clicked)
 
-        self.nemo_plugin_settings = Gio.Settings(schema_id="org.nemo.plugins")
+        self.nemo_plugin_settings = Gio.Settings(schema_id="org.aronnax.plugins")
         # Disabled/Enabled may be toggled in nemo preferences directly, keep us in sync.
         self.nemo_plugin_settings.connect("changed", self.on_disabled_settings_list_changed)
 
@@ -388,7 +388,7 @@ class NemoActionsOrganizer(Gtk.Box):
         data_dirs = GLib.get_system_data_dirs() + [GLib.get_user_data_dir()]
 
         for d in data_dirs:
-            full = os.path.join(d, "nemo", "actions")
+            full = os.path.join(d, leconfig.PACKAGE, "actions")
             file = Gio.File.new_for_path(full)
             try:
                 if not file.query_exists(None):
@@ -491,7 +491,7 @@ class NemoActionsOrganizer(Gtk.Box):
         data_dirs = GLib.get_system_data_dirs() + [GLib.get_user_data_dir()]
 
         for data_dir in data_dirs:
-            actions_dir = Path(data_dir).joinpath("nemo/actions")
+            actions_dir = Path(data_dir).joinpath(leconfig.PACKAGE, "actions")
             if actions_dir.is_dir():
                 for path in actions_dir.iterdir():
                     file = Path(path)

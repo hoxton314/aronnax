@@ -1,6 +1,20 @@
-![build](https://github.com/linuxmint/nemo/actions/workflows/build.yml/badge.svg)
+Aronnax
+====
+Aronnax is a fork of [Nemo](https://github.com/linuxmint/nemo), the Cinnamon file manager, that doubles as
+your file picker: it ships an `xdg-desktop-portal` FileChooser backend, so the "Open" and "Save" dialogs of
+your apps are Aronnax windows, with its sidebar, bookmarks, network places, editable location bar and views.
 
-Nemo
+It installs next to Nemo without conflicts. Everything that lands on the system is renamed (binaries,
+`/usr/share/aronnax`, `org.aronnax.*` GSettings, the `org.Aronnax` D-Bus name, `libaronnax-extension`,
+`~/.config/aronnax`, `~/.local/share/aronnax`). The source keeps Nemo's file and symbol names so upstream
+changes merge cleanly; `upstream` is tracked as a git remote.
+
+To start from your Nemo settings: `dconf dump /org/nemo/ | dconf load /org/aronnax/`
+
+Named after Professor Aronnax, the narrator of *Twenty Thousand Leagues Under the Seas*, who catalogued
+everything Captain Nemo showed him.
+
+Upstream: Nemo
 ====
 Nemo is a free and open-source software and official file manager of the Cinnamon desktop environment. 
 It is a fork of GNOME Files (formerly named Nautilus).

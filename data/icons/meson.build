@@ -60,15 +60,25 @@ noInstallIcons = [
   'hicolor/apps/32x32/nemo.svg',
 ]
 
+# Only the application icon goes into the shared hicolor theme (renamed); the
+# nemo-* action/status icons would clash with Nemo's, so they are installed in
+# Aronnax's private icon dir, which is on the icon theme search path.
 foreach icon : publicIcons
   nameParts = icon.split('/')
   theme   = nameParts[0]
   context = nameParts[1]
   size    = nameParts[2]
   file    = nameParts[3]
-  install_data(icon,
-    install_dir: join_paths(get_option('datadir'), 'icons', theme, size, context)
-  )
+  if context == 'apps' and file.startswith('nemo.')
+    install_data(icon,
+      install_dir: join_paths(get_option('datadir'), 'icons', theme, size, context),
+      rename: app_name + file.substring(4),
+    )
+  else
+    install_data(icon,
+      install_dir: join_paths(nemoDataPath, 'icons', theme, size, context)
+    )
+  endif
 endforeach
 
 
@@ -79,7 +89,7 @@ foreach icon : privateIcons
   size    = nameParts[2]
   file    = nameParts[3]
   install_data(icon,
-    install_dir: join_paths(get_option('datadir'), 'nemo', 'icons', theme, size, context)
+    install_dir: join_paths(nemoDataPath, 'icons', theme, size, context)
   )
 endforeach
 

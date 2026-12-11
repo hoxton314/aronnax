@@ -1,9 +1,10 @@
 
-install_man(
-  'nemo.1',
-  'nemo-desktop.1',
-  'nemo-connect-server.1',
-)
+foreach man : ['', '-desktop', '-connect-server']
+  install_data('nemo' + man + '.1',
+    install_dir: get_option('mandir') / 'man1',
+    rename: app_name + man + '.1',
+  )
+endforeach
 
 if gtkdoc_enabled
   subdir('reference')

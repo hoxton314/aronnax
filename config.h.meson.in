@@ -62,3 +62,8 @@
 #mesondefine HAVE_X11_XF86KEYSYM_H
 
 #mesondefine ENABLE_TRACKER
+
+// ***** Aronnax
+
+// Name used for installed files, user data/config dirs and helper programs
+#mesondefine NEMO_APP_NAME
