@@ -24,6 +24,16 @@ G_DECLARE_FINAL_TYPE (AronnaxPortal, aronnax_portal, ARONNAX, PORTAL, GObject)
  * ARONNAX_PORTAL_OBJECT_PATH on @connection. */
 AronnaxPortal *aronnax_portal_new (GDBusConnection *connection, GError **error);
 
+/* With GTK_USE_PORTAL=1, GTK reads its settings from xdg-desktop-portal
+ * synchronously while opening the display. When the portal is what started
+ * us (D-Bus activation of org.Aronnax), it is blocked waiting for us, so that
+ * read deadlocks until the portal's 25 s timeout and the portal comes up
+ * without a FileChooser for the rest of the session. Hide the variable from
+ * GTK's init (call before g_application_run) and put it back once GTK is up
+ * (GDK caches its decision), so apps Aronnax launches still inherit it. */
+void aronnax_portal_env_hide (void);
+void aronnax_portal_env_restore (void);
+
 G_END_DECLS
 
 #endif /* ARONNAX_PORTAL_H */

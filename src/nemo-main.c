@@ -31,6 +31,7 @@
 #include <config.h>
 
 #include "nemo-main-application.h"
+#include "aronnax-portal.h"
 
 #include <libnemo-private/nemo-debug.h>
 #include <libnemo-private/nemo-malloc-utils.h>
@@ -76,6 +77,10 @@ main (int argc, char *argv[])
 #ifdef HAVE_EXEMPI
 	xmp_init();
 #endif
+
+	/* Keep GTK's init away from xdg-desktop-portal (it may be the process
+	 * waiting on us); restored in startup. See aronnax-portal.h. */
+	aronnax_portal_env_hide ();
 
 	/* Run the nemo application. */
 	application = nemo_main_application_get_singleton ();

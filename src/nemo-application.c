@@ -30,6 +30,7 @@
 
 #include "nemo-application.h"
 
+#include "aronnax-portal.h"
 #include "nemo-desktop-window.h"
 
 #if (defined(ENABLE_EMPTY_VIEW) && ENABLE_EMPTY_VIEW)
@@ -589,6 +590,10 @@ nemo_application_startup (GApplication *app)
 	 * is called for us.
 	 */
 	G_APPLICATION_CLASS (nemo_application_parent_class)->startup (app);
+
+	/* GTK is initialised (display open, portal decision cached): let
+	 * launched apps inherit GTK_USE_PORTAL again. See aronnax-portal.h. */
+	aronnax_portal_env_restore ();
 
 	/* create an undo manager */
 	self->undo_manager = nemo_undo_manager_new ();

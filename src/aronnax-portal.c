@@ -24,6 +24,33 @@
 #include "aronnax-picker.h"
 #include "aronnax-portal-generated.h"
 
+static gchar *hidden_use_portal;
+
+void
+aronnax_portal_env_hide (void)
+{
+    const gchar *value = g_getenv ("GTK_USE_PORTAL");
+
+    if (value == NULL) {
+        return;
+    }
+
+    g_free (hidden_use_portal);
+    hidden_use_portal = g_strdup (value);
+    g_unsetenv ("GTK_USE_PORTAL");
+}
+
+void
+aronnax_portal_env_restore (void)
+{
+    if (hidden_use_portal == NULL) {
+        return;
+    }
+
+    g_setenv ("GTK_USE_PORTAL", hidden_use_portal, TRUE);
+    g_clear_pointer (&hidden_use_portal, g_free);
+}
+
 #define PORTAL_RESPONSE_SUCCESS   0
 #define PORTAL_RESPONSE_CANCELLED 1
 #define PORTAL_RESPONSE_OTHER     2
