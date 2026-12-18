@@ -46,6 +46,7 @@ typedef struct {
     gchar *name;
     GPtrArray *patterns;   /* GPatternSpec*, case-folded */
     GPtrArray *mime_types; /* gchar* */
+    gboolean matches_all;  /* pattern "*", any-MIME wildcard, or no rules */
 } PickerFilter;
 
 struct _AronnaxPicker {
@@ -197,11 +198,21 @@ aronnax_picker_add_filter (AronnaxPicker      *picker,
 
     for (gint i = 0; patterns != NULL && patterns[i] != NULL; i++) {
         g_autofree gchar *folded = g_utf8_casefold (patterns[i], -1);
+        if (g_strcmp0 (patterns[i], "*") == 0) {
+            filter->matches_all = TRUE;
+        }
         g_ptr_array_add (filter->patterns, g_pattern_spec_new (folded));
     }
 
     for (gint i = 0; mime_types != NULL && mime_types[i] != NULL; i++) {
+        if (g_strcmp0 (mime_types[i], "*") == 0 || g_strcmp0 (mime_types[i], "*/*") == 0) {
+            filter->matches_all = TRUE;
+        }
         g_ptr_array_add (filter->mime_types, g_strdup (mime_types[i]));
+    }
+
+    if (filter->patterns->len == 0 && filter->mime_types->len == 0) {
+        filter->matches_all = TRUE;
     }
 
     g_ptr_array_add (picker->filters, filter);
@@ -781,11 +792,21 @@ build_bar (AronnaxPicker *picker)
     }
 
     if (picker->filters->len > 0 && picker->mode != ARONNAX_PICKER_OPEN_FOLDER) {
+        gboolean has_all = FALSE;
+
         picker->filter_combo = gtk_combo_box_text_new ();
 
         for (guint i = 0; i < picker->filters->len; i++) {
             PickerFilter *filter = g_ptr_array_index (picker->filters, i);
             gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (picker->filter_combo), filter->name);
+            has_all |= filter->matches_all;
+        }
+
+        /* Always offer a way to see everything. The entry sits past the
+         * app's filters, so its index matches none of them: every file is
+         * shown and the portal reports no current filter. */
+        if (!has_all) {
+            gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (picker->filter_combo), _("All files"));
         }
 
         gtk_combo_box_set_active (GTK_COMBO_BOX (picker->filter_combo), MAX (picker->current_filter, 0));
