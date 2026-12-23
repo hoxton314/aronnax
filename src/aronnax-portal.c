@@ -66,6 +66,7 @@ struct _AronnaxPortal {
 
     GDBusConnection *connection;
     AronnaxImplFileChooser *skeleton;
+    guint filter_id;
 };
 
 G_DEFINE_TYPE (AronnaxPortal, aronnax_portal, G_TYPE_OBJECT)
@@ -488,10 +489,57 @@ handle_save_files (AronnaxImplFileChooser *object,
     return TRUE;
 }
 
+/* Answers Properties.GetAll for the FileChooser interface in GDBus's own
+ * thread, so also while the main thread is blocked in GTK's startup. See
+ * aronnax_portal_new() in aronnax-portal.h. */
+static GDBusMessage *
+answer_get_all (GDBusConnection *connection,
+                GDBusMessage    *message,
+                gboolean         incoming,
+                gpointer         user_data)
+{
+    GDBusInterfaceSkeleton *skeleton = G_DBUS_INTERFACE_SKELETON (user_data);
+    g_autoptr(GDBusMessage) reply = NULL;
+    g_autoptr(GVariant) properties = NULL;
+    g_autoptr(GError) error = NULL;
+    const gchar *interface_name;
+
+    if (!incoming ||
+        g_dbus_message_get_message_type (message) != G_DBUS_MESSAGE_TYPE_METHOD_CALL ||
+        (g_dbus_message_get_flags (message) & G_DBUS_MESSAGE_FLAGS_NO_REPLY_EXPECTED) != 0 ||
+        g_strcmp0 (g_dbus_message_get_path (message), ARONNAX_PORTAL_OBJECT_PATH) != 0 ||
+        g_strcmp0 (g_dbus_message_get_interface (message), "org.freedesktop.DBus.Properties") != 0 ||
+        g_strcmp0 (g_dbus_message_get_member (message), "GetAll") != 0 ||
+        g_strcmp0 (g_dbus_message_get_signature (message), "s") != 0) {
+        return message;
+    }
+
+    g_variant_get (g_dbus_message_get_body (message), "(&s)", &interface_name);
+
+    if (g_strcmp0 (interface_name, g_dbus_interface_skeleton_get_info (skeleton)->name) != 0) {
+        return message;
+    }
+
+    properties = g_dbus_interface_skeleton_get_properties (skeleton);
+    reply = g_dbus_message_new_method_reply (message);
+    g_dbus_message_set_body (reply, g_variant_new ("(@a{sv})", properties));
+
+    if (!g_dbus_connection_send_message (connection, reply, G_DBUS_SEND_MESSAGE_FLAGS_NONE, NULL, &error)) {
+        g_warning ("Could not answer the file chooser portal's GetAll: %s", error->message);
+    }
+
+    g_object_unref (message);
+    return NULL;
+}
+
 static void
 aronnax_portal_finalize (GObject *object)
 {
     AronnaxPortal *portal = ARONNAX_PORTAL (object);
+
+    if (portal->filter_id != 0) {
+        g_dbus_connection_remove_filter (portal->connection, portal->filter_id);
+    }
 
     if (portal->skeleton != NULL) {
         g_dbus_interface_skeleton_unexport (G_DBUS_INTERFACE_SKELETON (portal->skeleton));
@@ -532,6 +580,9 @@ aronnax_portal_new (GDBusConnection *connection, GError **error)
         g_object_unref (portal);
         return NULL;
     }
+
+    portal->filter_id = g_dbus_connection_add_filter (connection, answer_get_all,
+                                                      g_object_ref (portal->skeleton), g_object_unref);
 
     return portal;
 }

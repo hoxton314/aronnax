@@ -21,7 +21,15 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE (AronnaxPortal, aronnax_portal, ARONNAX, PORTAL, GObject)
 
 /* Exports org.freedesktop.impl.portal.FileChooser at
- * ARONNAX_PORTAL_OBJECT_PATH on @connection. */
+ * ARONNAX_PORTAL_OBJECT_PATH on @connection.
+ *
+ * xdg-desktop-portal D-Bus-activates us while it starts and waits for our
+ * reply to Properties.GetAll before it takes its own bus name. Meanwhile
+ * GtkApplication's startup waits for that name: without a GNOME or Xfce
+ * session manager it creates a proxy for the portal's Inhibit interface,
+ * synchronously and with autostart, whatever GTK_USE_PORTAL and
+ * "register-session" say. That is a deadlock until the portal's 25 s timeout,
+ * so GetAll is answered outside the main loop. */
 AronnaxPortal *aronnax_portal_new (GDBusConnection *connection, GError **error);
 
 /* With GTK_USE_PORTAL=1, GTK reads its settings from xdg-desktop-portal
