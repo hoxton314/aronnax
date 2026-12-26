@@ -1537,7 +1537,9 @@ launch_application (GAppInfo *application,
 			g_strv_contains ((const gchar * const*) sortable_image_viewers, g_app_info_get_executable (application))) {
 
 			single_file = nemo_file_get_by_uri (uris->data);
-			if (nemo_mime_file_is_image (single_file)) {
+			/* The tab can be closed before the file was ready to open */
+			if (nemo_mime_file_is_image (single_file) &&
+			    parameters->slot != NULL && parameters->slot->content_view != NULL) {
 				add_sorted_view_uris (uris, application, parameters);
 			}
 			nemo_file_unref (single_file);
@@ -2054,14 +2056,15 @@ activate_activation_uris_ready_callback (GList *files_ignore,
 static void
 activation_get_activation_uris (ActivateParameters *parameters)
 {
-	GList *l, *files;
+	GList *l, *next, *files;
 	NemoFile *file;
 	LaunchLocation *location;
 
 	/* link target info might be stale, re-read it */
-	for (l = parameters->locations; l != NULL; l = l->next) {
+	for (l = parameters->locations; l != NULL; l = next) {
 		location = l->data;
 		file = location->file;
+		next = l->next;
 
 		if (file_was_cancelled (file)) {
 			launch_location_free (location);
