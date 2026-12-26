@@ -42,7 +42,7 @@ dataConf.set('bindir', join_paths(get_option('prefix'), get_option('bindir')))
 
 custom_target('dbus-service',
   input: 'nemo.service.in',
-  output: app_name + '.service',
+  output: 'org.Aronnax.service',
   command: [sed,
     '-e', 's/^Name=org.Nemo$/Name=org.Aronnax/',
     '-e', 's|@bindir@/nemo |@0@/@1@ |'.format(dataConf.get('bindir'), app_name),
