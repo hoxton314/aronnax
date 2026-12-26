@@ -625,8 +625,18 @@ populate_patterns_and_filenames (NemoAction   *action,
 
     for (i = 0; i < g_strv_length (array); i++) {
         GString *str = g_string_new (array[i]);
+        gsize start = array[i][0] == '!' ? 1 : 0;
 
-        g_string_replace (str, "~", g_get_home_dir (), 1);
+        // Only a leading ~ is the home directory, others are part of a name (*~, ~$report.docx)
+        if (array[i][start] == '~' && (array[i][start + 1] == '/' || array[i][start + 1] == '\0')) {
+            g_string_erase (str, start, 1);
+            g_string_insert (str, start, g_get_home_dir ());
+        }
+
+        // Paths are compared without a trailing slash
+        while (str->len > start + 1 && str->str[start] == '/' && g_str_has_suffix (str->str, "/")) {
+            g_string_truncate (str, str->len - 1);
+        }
 
         if (g_strstr_len (str->str, -1, "?") || g_strstr_len (str->str, -1, "*")) {
             if (g_str_has_prefix (str->str, "!")) {
@@ -1940,7 +1950,7 @@ check_is_allowed (NemoAction *action,
             for (ll = allowed_names; ll != NULL; ll = ll->next) {
                 gchar *aname = (gchar *) ll->data;
 
-                if (name[0] == '/' && g_strcmp0 (path, aname) == 0) {
+                if (aname[0] == '/' && g_strcmp0 (path, aname) == 0) {
                         allowed_allowed = TRUE;
                         break;
                 }
@@ -1967,7 +1977,7 @@ check_is_allowed (NemoAction *action,
 
             for (ll = forbidden_names; ll != NULL; ll = ll->next) {
                 gchar *fname = (gchar *) ll->data;
-                if (name[0] == '/' && g_strcmp0 (path, fname) == 0) {
+                if (fname[0] == '/' && g_strcmp0 (path, fname) == 0) {
                     forbidden_allowed = FALSE;
                     break;
                 }

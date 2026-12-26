@@ -219,11 +219,38 @@ test_exec_condition (Fixture *f, gconstpointer data)
     g_assert_false (is_visible (f, "Conditions=exec <missing-script %F>;", "a"));
 }
 
+static void
+test_locations_and_files (Fixture *f, gconstpointer data)
+{
+    /* Absolute paths */
+    g_assert_true (is_visible (f, "Files=DIR/a.txt;", "a.txt"));
+    g_assert_false (is_visible (f, "Files=DIR/a.txt;", "b.txt"));
+    g_assert_false (is_visible (f, "Files=!DIR/a.txt;", "a.txt"));
+    g_assert_true (is_visible (f, "Files=!DIR/a.txt;", "b.txt"));
+    g_assert_true (is_visible (f, "Locations=DIR;", "a.txt"));
+    g_assert_true (is_visible (f, "Locations=DIR/;", "a.txt"));
+    g_assert_false (is_visible (f, "Locations=!DIR;", "a.txt"));
+    g_assert_false (is_visible (f, "Locations=/usr;", "a.txt"));
+
+    /* The home directory, which is the test's folder's parent here */
+    g_assert_true (is_visible (f, "Files=~/*/a.txt;", "a.txt"));
+    g_assert_false (is_visible (f, "Files=!~/*/a.txt;", "a.txt"));
+
+    /* Names */
+    g_assert_true (is_visible (f, "Files=*~;", "a.txt~"));
+    g_assert_true (is_visible (f, "Files=a.txt;", "a.txt"));
+    g_assert_false (is_visible (f, "Files=.bash*;!.bashrc;", ".bashrc"));
+    g_assert_true (is_visible (f, "Files=.bash*;!.bashrc;", ".bash_profile"));
+}
+
 #define add(path, func) g_test_add (path, Fixture, NULL, set_up, func, tear_down)
 
 int
 main (int argc, char *argv[])
 {
+    /* g_dir_make_tmp() makes the test folders right in here */
+    g_setenv ("HOME", g_get_tmp_dir (), TRUE);
+
     if (!gtk_init_check (&argc, &argv)) {
         return 77; /* Skipped: there is no display */
     }
@@ -237,6 +264,7 @@ main (int argc, char *argv[])
 
     add ("/action/condition/gsettings", test_gsettings_condition);
     add ("/action/condition/exec", test_exec_condition);
+    add ("/action/locations-and-files", test_locations_and_files);
 
     return g_test_run ();
 }
