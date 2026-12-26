@@ -2059,6 +2059,9 @@ new_folder_data_new (NemoView *directory_view)
 {
 	NewFolderData *data;
 
+	/* The new file would most likely not match, and couldn't be renamed */
+	nemo_view_clear_filter (directory_view);
+
 	data = g_new (NewFolderData, 1);
 	data->directory_view = directory_view;
 	data->added_locations = g_hash_table_new_full (g_file_hash, (GEqualFunc)g_file_equal,
