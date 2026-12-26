@@ -234,26 +234,33 @@ nemo_bookmark_set_icon_to_default (NemoBookmark *bookmark)
 }
 
 static gboolean
-metadata_changed (NemoBookmark *bookmark)
+emblems_equal (gchar **a,
+               gchar **b)
 {
-    gboolean ret = FALSE;
-    NemoBookmarkMetadata *data = nemo_bookmark_get_updated_metadata (bookmark);
-    gboolean has_custom = data && data->emblems;
-
-    gboolean had_custom = bookmark->details->metadata != NULL;
-
-    if ((has_custom && !had_custom) ||
-       (had_custom && !has_custom)) {
-        ret = TRUE;
-
-    } else if (has_custom && had_custom) {
-        NemoBookmarkMetadata *md = bookmark->details->metadata;
-        ret = nemo_bookmark_metadata_compare (data, md);
+    if (a == NULL || b == NULL) {
+        return a == b;
     }
 
-    nemo_bookmark_metadata_free (data);
+    return g_strv_equal ((const gchar * const *) a, (const gchar * const *) b);
+}
 
-    return ret;
+/* Takes over the emblems the folder has now, returns whether they changed */
+static gboolean
+update_metadata (NemoBookmark *bookmark)
+{
+    NemoBookmarkMetadata *current = bookmark->details->metadata;
+    NemoBookmarkMetadata *updated = nemo_bookmark_get_updated_metadata (bookmark);
+
+    if (current == updated ||
+        (current != NULL && updated != NULL && emblems_equal (current->emblems, updated->emblems))) {
+        nemo_bookmark_metadata_free (updated);
+        return FALSE;
+    }
+
+    bookmark->details->metadata = updated;
+    nemo_bookmark_metadata_free (current);
+
+    return TRUE;
 }
 
 static void
@@ -291,7 +298,7 @@ bookmark_file_changed_callback (NemoFile *file,
 		nemo_bookmark_update_icon (bookmark);
 		bookmark_set_name_from_ready_file (bookmark, file);
 
-        if (metadata_changed (bookmark)) {
+        if (update_metadata (bookmark)) {
             g_signal_emit (bookmark, signals[CONTENTS_CHANGED], 0);
         }
 	}
@@ -800,7 +807,6 @@ nemo_bookmark_get_location (NemoBookmark *bookmark)
 char *
 nemo_bookmark_get_uri (NemoBookmark *bookmark)
 {
-    /* Called from the bookmark list's save thread, so no connect_file here. */
     return g_file_get_uri (bookmark->details->location);
 }
 
@@ -973,24 +979,6 @@ nemo_bookmark_metadata_copy (NemoBookmarkMetadata *meta)
     copy->emblems = g_strdupv (meta->emblems);
 
     return copy;
-}
-
-gboolean
-nemo_bookmark_metadata_compare (NemoBookmarkMetadata *d1,
-                                NemoBookmarkMetadata *d2)
-{
-    if (g_strcmp0 (d1->bookmark_name, d2->bookmark_name) != 0 ||
-        (g_strv_length (d1->emblems) != g_strv_length (d2->emblems)))
-        return FALSE;
-
-    guint i;
-
-    for (i = 0; i < g_strv_length (d1->emblems); i++) {
-        if (g_strcmp0 (d1->emblems[i], d2->emblems[i]) != 0)
-            return FALSE;
-    }
-
-    return TRUE;
 }
 
 void
