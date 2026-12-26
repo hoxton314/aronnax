@@ -624,6 +624,7 @@ unschedule_keyboard_icon_reveal (NemoIconContainer *container)
 
 	if (details->keyboard_icon_reveal_timer_id != 0) {
 		g_source_remove (details->keyboard_icon_reveal_timer_id);
+		details->keyboard_icon_reveal_timer_id = 0;
 	}
 }
 
@@ -5406,6 +5407,10 @@ nemo_icon_container_clear (NemoIconContainer *container)
 	clear_keyboard_rubberband_start (container);
 	unschedule_keyboard_icon_reveal (container);
 	set_pending_icon_to_reveal (container, NULL);
+	clear_drag_state (container);
+	details->range_selection_base_icon = NULL;
+	details->double_click_icon[0] = NULL;
+	details->double_click_icon[1] = NULL;
 	details->stretch_icon = NULL;
 	details->drop_target = NULL;
 
