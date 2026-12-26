@@ -170,58 +170,144 @@ out:
   g_object_unref (provider);
 }
 
+typedef enum {
+    THEME_SUPPORT_UNKNOWN,
+    THEME_SUPPORT_FULL,          /* has nemo styles */
+    THEME_SUPPORT_THEME_COLORS,  /* none, and defines theme_ prefixed colors */
+    THEME_SUPPORT_PLAIN_COLORS,  /* none, and defines the colors without theme_ */
+    THEME_SUPPORT_NONE           /* nothing our styles could use */
+} ThemeSupport;
+
+static ThemeSupport
+read_theme_support (const gchar *theme_name)
+{
+    g_autofree gchar *css = gtk_css_provider_to_string (gtk_css_provider_get_named (theme_name, NULL));
+
+    if (g_strstr_len (css, -1, "nemo")) {
+        return THEME_SUPPORT_FULL;
+    }
+
+    if (g_strstr_len (css, -1, "theme_selected_bg_color")) {
+        return THEME_SUPPORT_THEME_COLORS;
+    }
+
+    if (g_strstr_len (css, -1, "@define-color selected_bg_color")) {
+        return THEME_SUPPORT_PLAIN_COLORS;
+    }
+
+    return THEME_SUPPORT_NONE;
+}
+
+/* The file GTK loads the theme from, or NULL if it's a built-in one */
+static gchar *
+find_theme_file (const gchar *theme_name)
+{
+    g_autoptr(GPtrArray) dirs = g_ptr_array_new_with_free_func (g_free);
+    const gchar * const *data_dirs = g_get_system_data_dirs ();
+    guint i;
+    gint minor;
+
+    g_ptr_array_add (dirs, g_build_filename (g_get_user_data_dir (), "themes", NULL));
+    g_ptr_array_add (dirs, g_build_filename (g_get_home_dir (), ".themes", NULL));
+
+    for (i = 0; data_dirs[i] != NULL; i++) {
+        g_ptr_array_add (dirs, g_build_filename (data_dirs[i], "themes", NULL));
+    }
+
+    for (i = 0; i < dirs->len; i++) {
+        for (minor = 24; minor >= 0; minor -= 2) {
+            g_autofree gchar *version = g_strdup_printf ("gtk-3.%d", minor);
+            g_autofree gchar *path = g_build_filename (dirs->pdata[i], theme_name, version, "gtk.css", NULL);
+
+            if (g_file_test (path, G_FILE_TEST_EXISTS)) {
+                return g_steal_pointer (&path);
+            }
+        }
+    }
+
+    return NULL;
+}
+
+/* Turning a whole theme into text takes long enough to notice in the startup
+ * time, so the result is remembered until the theme changes. */
+static ThemeSupport
+get_theme_support (const gchar *theme_name)
+{
+    g_autoptr(GKeyFile) cache = g_key_file_new ();
+    g_autofree gchar *theme_file = find_theme_file (theme_name);
+    g_autofree gchar *cache_file = g_build_filename (g_get_user_cache_dir (), NEMO_APP_NAME, "theme-support", NULL);
+    g_autofree gchar *cached_file = NULL;
+    g_autofree gchar *cache_dir = NULL;
+    ThemeSupport support;
+    GStatBuf info;
+
+    if (theme_file == NULL || g_stat (theme_file, &info) != 0) {
+        return read_theme_support (theme_name);
+    }
+
+    g_key_file_load_from_file (cache, cache_file, G_KEY_FILE_NONE, NULL);
+    cached_file = g_key_file_get_string (cache, "Theme", "File", NULL);
+    support = g_key_file_get_integer (cache, "Theme", "Support", NULL);
+
+    if (support > THEME_SUPPORT_UNKNOWN && support <= THEME_SUPPORT_NONE &&
+        g_strcmp0 (cached_file, theme_file) == 0 &&
+        g_key_file_get_int64 (cache, "Theme", "Modified", NULL) == (gint64) info.st_mtime &&
+        g_key_file_get_int64 (cache, "Theme", "Size", NULL) == (gint64) info.st_size) {
+        return support;
+    }
+
+    support = read_theme_support (theme_name);
+
+    g_key_file_set_string (cache, "Theme", "File", theme_file);
+    g_key_file_set_int64 (cache, "Theme", "Modified", info.st_mtime);
+    g_key_file_set_int64 (cache, "Theme", "Size", info.st_size);
+    g_key_file_set_integer (cache, "Theme", "Support", support);
+
+    cache_dir = g_path_get_dirname (cache_file);
+    g_mkdir_with_parents (cache_dir, 0700);
+    g_key_file_save_to_file (cache, cache_file, NULL);
+
+    return support;
+}
+
 static void
 add_fallback_mandatory_css_provider (const gchar *theme_name)
 {
-    GtkCssProvider *current_provider;
-    gchar *css, *init_fallback_css, *final_fallback_css;
+    ThemeSupport support = get_theme_support (theme_name);
+    g_autofree gchar *init_fallback_css = NULL;
+    g_autofree gchar *final_fallback_css = NULL;
     GError *error = NULL;
 
-    current_provider = gtk_css_provider_get_named (theme_name, NULL);
+    if (support == THEME_SUPPORT_FULL) {
+        return;
+    }
 
-    css = gtk_css_provider_to_string (current_provider);
+    g_warning ("The theme appears to have no nemo support.  Adding some...");
 
-    init_fallback_css = NULL;
+    if (support == THEME_SUPPORT_NONE) {
+        return;
+    }
 
-    if (!g_strstr_len (css, -1, "nemo")) {
-        g_warning ("The theme appears to have no nemo support.  Adding some...");
+    init_fallback_css = load_file_contents_from_resource ("/org/nemo/nemo-style-fallback-mandatory.css",
+                                                          &error);
 
-        init_fallback_css = load_file_contents_from_resource ("/org/nemo/nemo-style-fallback-mandatory.css",
-                                                              &error);
+    if (!init_fallback_css) {
+        g_warning ("Failed to load fallback mandatory css file: %s", error->message);
+        g_clear_error (&error);
 
-        if (!init_fallback_css) {
-            g_warning ("Failed to load fallback mandatory css file: %s", error->message);
-            g_clear_error (&error);
+        return;
+    }
 
-            goto out;
-        }
+    if (support == THEME_SUPPORT_THEME_COLORS) {
+        /* Our fallback uses @theme_ prefixed names for colors, too */
+        final_fallback_css = g_steal_pointer (&init_fallback_css);
     } else {
-        goto out;
-    }
-
-    final_fallback_css = NULL;
-
-    /* Our fallback uses @theme_ prefixed names for colors. If the active theme does also, skip
-     * to apply */
-    if (g_strstr_len (css, -1, "theme_selected_bg_color")) {
-        final_fallback_css = g_strdup (init_fallback_css);
-
-        goto apply;
-    }
-
-    /* Some themes don't prefix colors with theme_ - remove this from our fallback css */
-    if (g_strstr_len (css, -1, "@define-color selected_bg_color")) {
+        /* Some themes don't prefix colors with theme_ - remove this from our fallback css */
         g_warning ("Replacing theme_selected_bg_color with selected_bg_color");
         final_fallback_css = eel_str_replace_substring (init_fallback_css,
                                                         "@theme_",
                                                         "@");
-    } else {
-        /* If we can find neither, just bail out */
-        goto out;
     }
-
-apply:
-    g_free (init_fallback_css);
 
     mandatory_css_provider = gtk_css_provider_new ();
 
@@ -233,14 +319,12 @@ apply:
     if (error) {
         g_warning ("Failed to create a fallback provider: %s", error->message);
         g_clear_error (&error);
-        goto out;
+        return;
     }
 
     gtk_style_context_add_provider_for_screen (gdk_screen_get_default (),
                                                GTK_STYLE_PROVIDER (mandatory_css_provider),
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-out:
-    g_free (css);
 }
 
 static const char *supported_theme_hints[] = {
