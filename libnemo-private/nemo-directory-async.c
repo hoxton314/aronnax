@@ -2877,7 +2877,7 @@ deep_count_start (NemoDirectory *directory,
 	state->fs_id = NULL;
 	g_file_query_info_async (location,
 				 G_FILE_ATTRIBUTE_ID_FILESYSTEM,
-				 G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+				 0, /* for a link, we count what is in its target */
 				 G_PRIORITY_DEFAULT,
 				 NULL,
 				 deep_count_got_info,
