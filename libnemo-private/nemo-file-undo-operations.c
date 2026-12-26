@@ -206,12 +206,6 @@ nemo_file_undo_info_get_op_type (NemoFileUndoInfo *self)
 	return self->priv->op_type;
 }
 
-static gint
-nemo_file_undo_info_get_item_count (NemoFileUndoInfo *self)
-{
-	return self->priv->count;
-}
-
 void
 nemo_file_undo_info_apply_async (NemoFileUndoInfo *self,
 				     gboolean undo,
@@ -335,23 +329,20 @@ G_DEFINE_TYPE (NemoFileUndoInfoExt, nemo_file_undo_info_ext, NEMO_TYPE_FILE_UNDO
 struct _NemoFileUndoInfoExtDetails {
 	GFile *src_dir;
 	GFile *dest_dir;
-	GQueue *sources;	     /* Relative to src_dir */
-	GQueue *destinations;    /* Relative to dest_dir */
+	GQueue *sources;	 /* The selected items, for redo */
+	GQueue *origins;	 /* Where each of the destinations came from */
+	GQueue *destinations;
+	GQueue *merged_dirs;	 /* NemoFileOperationsDir, contents first */
 };
 
 static char *
-ext_get_first_target_short_name (NemoFileUndoInfoExt *self)
+ext_get_first_short_name (GQueue *files)
 {
 	GFile *first_file;
-	char *file_name = NULL;
 
-    first_file = G_FILE (g_queue_peek_head (self->priv->destinations));
+	first_file = g_queue_peek_head (files);
 
-	if (first_file != NULL) {
-		file_name = g_file_get_basename (first_file);
-	}
-
-	return file_name;
+	return first_file != NULL ? g_file_get_basename (first_file) : NULL;
 }
 
 static void
@@ -363,118 +354,113 @@ ext_strings_func (NemoFileUndoInfo *info,
 {
 	NemoFileUndoInfoExt *self = NEMO_FILE_UNDO_INFO_EXT (info);
 	NemoFileUndoOp op_type = nemo_file_undo_info_get_op_type (info);
-	gint count = nemo_file_undo_info_get_item_count (info);
-	gchar *name = NULL, *source, *destination;
+	/* A merged folder is redone as one item, but undone as several */
+	gint undo_count = g_queue_get_length (self->priv->destinations);
+	gint redo_count = g_queue_get_length (self->priv->sources);
+	gchar *target_name, *source_name, *source, *destination;
 
-	source = g_file_get_path (self->priv->src_dir);
-	destination = g_file_get_path (self->priv->dest_dir);
-
-	if (count <= 1) {
-		name = ext_get_first_target_short_name (self);
-	}
+	source = g_file_get_parse_name (self->priv->src_dir);
+	destination = g_file_get_parse_name (self->priv->dest_dir);
+	target_name = ext_get_first_short_name (self->priv->destinations);
+	source_name = ext_get_first_short_name (self->priv->sources);
 
 	if (op_type == NEMO_FILE_UNDO_OP_MOVE) {
-		if (count > 1) {
+		if (undo_count > 1) {
 			*undo_description = g_strdup_printf (ngettext ("Move %d item back to '%s'",
-								       "Move %d items back to '%s'", count),
-							     count, source);
-			*redo_description = g_strdup_printf (ngettext ("Move %d item to '%s'",
-								       "Move %d items to '%s'", count),
-							     count, destination);
-
+								       "Move %d items back to '%s'", undo_count),
+							     undo_count, source);
 			*undo_label = g_strdup_printf (ngettext ("_Undo Move %d item",
-								 "_Undo Move %d items", count),
-						       count);
-			*redo_label = g_strdup_printf (ngettext ("_Redo Move %d item",
-								 "_Redo Move %d items", count),
-						       count);
+								 "_Undo Move %d items", undo_count),
+						       undo_count);
 		} else {
-			*undo_description = g_strdup_printf (_("Move '%s' back to '%s'"), name, source);
-			*redo_description = g_strdup_printf (_("Move '%s' to '%s'"), name, destination);
-
+			*undo_description = g_strdup_printf (_("Move '%s' back to '%s'"), target_name, source);
 			*undo_label = g_strdup (_("_Undo Move"));
+		}
+		if (redo_count > 1) {
+			*redo_description = g_strdup_printf (ngettext ("Move %d item to '%s'",
+								       "Move %d items to '%s'", redo_count),
+							     redo_count, destination);
+			*redo_label = g_strdup_printf (ngettext ("_Redo Move %d item",
+								 "_Redo Move %d items", redo_count),
+						       redo_count);
+		} else {
+			*redo_description = g_strdup_printf (_("Move '%s' to '%s'"), source_name, destination);
 			*redo_label = g_strdup (_("_Redo Move"));
 		}
 	} else if (op_type == NEMO_FILE_UNDO_OP_RESTORE_FROM_TRASH)  {
 		*undo_label = g_strdup (_("_Undo Restore from Trash"));
 		*redo_label = g_strdup (_("_Redo Restore from Trash"));
 
-		if (count > 1) {
+		if (undo_count > 1) {
 			*undo_description = g_strdup_printf (ngettext ("Move %d item back to trash",
-								       "Move %d items back to trash", count),
-							     count);
+								       "Move %d items back to trash", undo_count),
+							     undo_count);
+		} else {
+			*undo_description = g_strdup_printf (_("Move '%s' back to trash"), target_name);
+		}
+		if (redo_count > 1) {
 			*redo_description = g_strdup_printf (ngettext ("Restore %d item from trash",
-								       "Restore %d items from trash", count),
-							     count);
+								       "Restore %d items from trash", redo_count),
+							     redo_count);
 		} else {
-			*undo_description = g_strdup_printf (_("Move '%s' back to trash"), name);
-			*redo_description = g_strdup_printf (_("Restore '%s' from trash"), name);
+			*redo_description = g_strdup_printf (_("Restore '%s' from trash"), target_name);
 		}
-	} else if (op_type == NEMO_FILE_UNDO_OP_COPY) {
-		if (count > 1) {
-			*undo_description = g_strdup_printf (ngettext ("Delete %d copied item",
-								       "Delete %d copied items", count),
-							     count);
-			*redo_description = g_strdup_printf (ngettext ("Copy %d item to '%s'",
-								       "Copy %d items to '%s'", count),
-							     count, destination);
+	} else if (op_type == NEMO_FILE_UNDO_OP_COPY || op_type == NEMO_FILE_UNDO_OP_DUPLICATE) {
+		gboolean duplicate = op_type == NEMO_FILE_UNDO_OP_DUPLICATE;
 
-			*undo_label = g_strdup_printf (ngettext ("_Undo Copy %d item",
-								 "_Undo Copy %d items", count),
-						       count);
-			*redo_label = g_strdup_printf (ngettext ("_Redo Copy %d item",
-								 "_Redo Copy %d items", count),
-						       count);
+		if (undo_count > 1) {
+			*undo_description = g_strdup_printf (ngettext ("Move %d item to trash",
+								       "Move %d items to trash", undo_count),
+							     undo_count);
+			*undo_label = g_strdup_printf (duplicate ?
+						       ngettext ("_Undo Duplicate %d item",
+								 "_Undo Duplicate %d items", undo_count) :
+						       ngettext ("_Undo Copy %d item",
+								 "_Undo Copy %d items", undo_count),
+						       undo_count);
 		} else {
-			*undo_description = g_strdup_printf (_("Delete '%s'"), name);
-			*redo_description = g_strdup_printf (_("Copy '%s' to '%s'"), name, destination);
-
-			*undo_label = g_strdup (_("_Undo Copy"));
-			*redo_label = g_strdup (_("_Redo Copy"));
+			*undo_description = g_strdup_printf (_("Move '%s' to trash"), target_name);
+			*undo_label = g_strdup (duplicate ? _("_Undo Duplicate") : _("_Undo Copy"));
 		}
-	} else if (op_type == NEMO_FILE_UNDO_OP_DUPLICATE) {
-		if (count > 1) {
-			*undo_description = g_strdup_printf (ngettext ("Delete %d duplicated item",
-								       "Delete %d duplicated items", count),
-							     count);
-			*redo_description = g_strdup_printf (ngettext ("Duplicate %d item in '%s'",
-								       "Duplicate %d items in '%s'", count),
-							     count, destination);
-
-			*undo_label = g_strdup_printf (ngettext ("_Undo Duplicate %d item",
-								 "_Undo Duplicate %d items", count),
-						       count);
-			*redo_label = g_strdup_printf (ngettext ("_Redo Duplicate %d item",
-								 "_Redo Duplicate %d items", count),
-						       count);
+		if (redo_count > 1) {
+			*redo_description = g_strdup_printf (duplicate ?
+							     ngettext ("Duplicate %d item in '%s'",
+								       "Duplicate %d items in '%s'", redo_count) :
+							     ngettext ("Copy %d item to '%s'",
+								       "Copy %d items to '%s'", redo_count),
+							     redo_count, destination);
+			*redo_label = g_strdup_printf (duplicate ?
+						       ngettext ("_Redo Duplicate %d item",
+								 "_Redo Duplicate %d items", redo_count) :
+						       ngettext ("_Redo Copy %d item",
+								 "_Redo Copy %d items", redo_count),
+						       redo_count);
 		} else {
-			*undo_description = g_strdup_printf (_("Delete '%s'"), name);
-			*redo_description = g_strdup_printf (_("Duplicate '%s' in '%s'"),
-							   name, destination);
-
-			*undo_label = g_strdup (_("_Undo Duplicate"));
-			*redo_label = g_strdup (_("_Redo Duplicate"));
+			*redo_description = g_strdup_printf (duplicate ? _("Duplicate '%s' in '%s'") : _("Copy '%s' to '%s'"),
+							     source_name, destination);
+			*redo_label = g_strdup (duplicate ? _("_Redo Duplicate") : _("_Redo Copy"));
 		}
 	} else if (op_type == NEMO_FILE_UNDO_OP_CREATE_LINK) {
-		if (count > 1) {
-			*undo_description = g_strdup_printf (ngettext ("Delete links to %d item",
-								       "Delete links to %d items", count),
-							     count);
-			*redo_description = g_strdup_printf (ngettext ("Create links to %d item",
-								       "Create links to %d items", count),
-							     count);
-		} else {
-			*undo_description = g_strdup_printf (_("Delete link to '%s'"), name);
-			*redo_description = g_strdup_printf (_("Create link to '%s'"), name);
+		*undo_label = g_strdup (_("_Undo Create Link"));
+		*redo_label = g_strdup (_("_Redo Create Link"));
 
-			*undo_label = g_strdup (_("_Undo Create Link"));
-			*redo_label = g_strdup (_("_Redo Create Link"));
+		if (undo_count > 1) {
+			*undo_description = g_strdup_printf (ngettext ("Delete links to %d item",
+								       "Delete links to %d items", undo_count),
+							     undo_count);
+			*redo_description = g_strdup_printf (ngettext ("Create links to %d item",
+								       "Create links to %d items", redo_count),
+							     redo_count);
+		} else {
+			*undo_description = g_strdup_printf (_("Delete link to '%s'"), source_name);
+			*redo_description = g_strdup_printf (_("Create link to '%s'"), source_name);
 		}
 	} else {
 		g_assert_not_reached ();
 	}
 
-	g_free (name);
+	g_free (target_name);
+	g_free (source_name);
 	g_free (source);
 	g_free (destination);
 }
@@ -535,8 +521,9 @@ ext_redo_func (NemoFileUndoInfo *info,
 	}
 }
 
+/* The copies may have been changed since, so don't delete them for good */
 static void
-ext_restore_undo_func (NemoFileUndoInfoExt *self,
+ext_trash_undo_func (NemoFileUndoInfoExt *self,
 		       GtkWindow *parent_window)
 {
 	nemo_file_operations_trash_or_delete (HEAD (self->priv->destinations), parent_window,
@@ -548,24 +535,19 @@ static void
 ext_move_undo_func (NemoFileUndoInfoExt *self,
 		    GtkWindow *parent_window)
 {
-	nemo_file_operations_move (HEAD (self->priv->destinations), NULL,
-				       self->priv->src_dir, parent_window,
-				       file_undo_info_transfer_callback, self);
+	nemo_file_operations_move_to_targets (HEAD (self->priv->destinations),
+					      HEAD (self->priv->origins),
+					      HEAD (self->priv->merged_dirs),
+					      parent_window,
+					      file_undo_info_transfer_callback, self);
 }
 
 static void
-ext_copy_duplicate_undo_func (NemoFileUndoInfoExt *self,
-			      GtkWindow *parent_window)
+ext_create_link_undo_func (NemoFileUndoInfoExt *self,
+			   GtkWindow *parent_window)
 {
-	GList *files;
-
-	files = g_list_copy (HEAD (self->priv->destinations));
-	files = g_list_reverse (files); /* Deleting must be done in reverse */
-
-	nemo_file_operations_delete (files, parent_window,
+	nemo_file_operations_delete (HEAD (self->priv->destinations), parent_window,
 					 file_undo_info_delete_callback, self);
-
-	g_list_free (files);
 }
 
 static void
@@ -575,14 +557,14 @@ ext_undo_func (NemoFileUndoInfo *info,
 	NemoFileUndoInfoExt *self = NEMO_FILE_UNDO_INFO_EXT (info);
 	NemoFileUndoOp op_type = nemo_file_undo_info_get_op_type (info);
 
-	if (op_type == NEMO_FILE_UNDO_OP_COPY ||
-	    op_type == NEMO_FILE_UNDO_OP_DUPLICATE ||
-	    op_type == NEMO_FILE_UNDO_OP_CREATE_LINK) {
-		ext_copy_duplicate_undo_func (self, parent_window);
+	if (op_type == NEMO_FILE_UNDO_OP_CREATE_LINK) {
+		ext_create_link_undo_func (self, parent_window);
 	} else if (op_type == NEMO_FILE_UNDO_OP_MOVE) {
 		ext_move_undo_func (self, parent_window);
-	} else if (op_type == NEMO_FILE_UNDO_OP_RESTORE_FROM_TRASH) {
-		ext_restore_undo_func (self, parent_window);
+	} else if (op_type == NEMO_FILE_UNDO_OP_COPY ||
+		   op_type == NEMO_FILE_UNDO_OP_DUPLICATE ||
+		   op_type == NEMO_FILE_UNDO_OP_RESTORE_FROM_TRASH) {
+		ext_trash_undo_func (self, parent_window);
 	} else {
 		g_assert_not_reached ();
 	}
@@ -604,8 +586,16 @@ nemo_file_undo_info_ext_finalize (GObject *obj)
 		g_queue_free_full (self->priv->sources, g_object_unref);
 	}
 
+	if (self->priv->origins) {
+		g_queue_free_full (self->priv->origins, g_object_unref);
+	}
+
 	if (self->priv->destinations) {
 		g_queue_free_full (self->priv->destinations, g_object_unref);
+	}
+
+	if (self->priv->merged_dirs) {
+		g_queue_free_full (self->priv->merged_dirs, nemo_file_operations_dir_free);
 	}
 
 	g_clear_object (&self->priv->src_dir);
@@ -646,17 +636,36 @@ nemo_file_undo_info_ext_new (NemoFileUndoOp op_type,
 	retval->priv->dest_dir = g_object_ref (target_dir);
     retval->priv->destinations = g_queue_new ();
     retval->priv->sources = g_queue_new ();
+    retval->priv->origins = g_queue_new ();
+    retval->priv->merged_dirs = g_queue_new ();
 
 	return NEMO_FILE_UNDO_INFO (retval);
 }
 
 void
 nemo_file_undo_info_ext_add_origin_target_pair (NemoFileUndoInfoExt *self,
+						    GFile                   *source,
 						    GFile                   *origin,
 						    GFile                   *target)
 {
-    g_queue_push_tail (self->priv->sources, g_object_ref (origin));
+    if (g_queue_peek_tail (self->priv->sources) != source) {
+        g_queue_push_tail (self->priv->sources, g_object_ref (source));
+    }
+    g_queue_push_tail (self->priv->origins, g_object_ref (origin));
     g_queue_push_tail (self->priv->destinations, g_object_ref (target));
+}
+
+void
+nemo_file_undo_info_ext_add_merged_dir (NemoFileUndoInfoExt *self,
+					GFile               *dir,
+					guint32              mode)
+{
+	NemoFileOperationsDir *merged;
+
+	merged = g_new0 (NemoFileOperationsDir, 1);
+	merged->location = g_object_ref (dir);
+	merged->mode = mode;
+	g_queue_push_tail (self->priv->merged_dirs, merged);
 }
 
 /* create new file/folder */
@@ -1691,4 +1700,22 @@ nemo_file_undo_info_ownership_new (NemoFileUndoOp  op_type,
 	retval->priv->new_ownership = g_strdup (new_data);
 
 	return NEMO_FILE_UNDO_INFO (retval);
+}
+
+gboolean
+nemo_file_undo_info_is_empty (NemoFileUndoInfo *self)
+{
+	if (NEMO_IS_FILE_UNDO_INFO_EXT (self)) {
+		return g_queue_is_empty (NEMO_FILE_UNDO_INFO_EXT (self)->priv->destinations);
+	} else if (NEMO_IS_FILE_UNDO_INFO_CREATE (self)) {
+		return NEMO_FILE_UNDO_INFO_CREATE (self)->priv->target_file == NULL;
+	} else if (NEMO_IS_FILE_UNDO_INFO_RENAME (self)) {
+		return NEMO_FILE_UNDO_INFO_RENAME (self)->priv->new_file == NULL;
+	} else if (NEMO_IS_FILE_UNDO_INFO_TRASH (self)) {
+		return g_hash_table_size (NEMO_FILE_UNDO_INFO_TRASH (self)->priv->trashed) == 0;
+	} else if (NEMO_IS_FILE_UNDO_INFO_REC_PERMISSIONS (self)) {
+		return g_hash_table_size (NEMO_FILE_UNDO_INFO_REC_PERMISSIONS (self)->priv->original_permissions) == 0;
+	}
+
+	return FALSE;
 }

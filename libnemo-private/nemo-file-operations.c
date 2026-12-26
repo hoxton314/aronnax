@@ -123,6 +123,14 @@ typedef struct {
 	gpointer done_callback_data;
     NemoWritebackPacer *writeback_pacer;
     GError *writeback_error;
+	/* For undoing a move: where each of the files goes, and folders to
+	 * create again. Destination is then only the folder of the first. */
+	GList *targets;
+	GList *recreate_dirs;
+	/* What undo_info gets: the selected item being processed, and whether
+	 * we are inside a folder that was already recorded as a whole */
+	GFile *undo_source;
+	gboolean undo_recorded;
 } CopyMoveJob;
 
 typedef struct {
@@ -2352,6 +2360,8 @@ nemo_file_operations_delete (GList                  *files,
 				 NemoDeleteCallback  done_callback,
 				 gpointer                done_callback_data)
 {
+	g_return_if_fail (files != NULL);
+
 	trash_or_delete_internal (files, parent_window,
 				  FALSE,
 				  done_callback,  done_callback_data);
@@ -3778,6 +3788,32 @@ typedef enum {
 	CREATE_DEST_DIR_SUCCESS
 } CreateDestDirResult;
 
+static guint32
+get_unix_mode (GFile *file)
+{
+	GFileInfo *info;
+	guint32 mode;
+
+	mode = 0;
+	info = g_file_query_info (file, G_FILE_ATTRIBUTE_UNIX_MODE,
+				  G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL, NULL);
+	if (info != NULL) {
+		mode = g_file_info_get_attribute_uint32 (info, G_FILE_ATTRIBUTE_UNIX_MODE) & 07777;
+		g_object_unref (info);
+	}
+
+	return mode;
+}
+
+static void
+add_undo_pair (CopyMoveJob *job, GFile *src, GFile *dest)
+{
+	if (job->common.undo_info != NULL && !job->undo_recorded) {
+		nemo_file_undo_info_ext_add_origin_target_pair (NEMO_FILE_UNDO_INFO_EXT (job->common.undo_info),
+								job->undo_source, src, dest);
+	}
+}
+
 static CreateDestDirResult
 create_dest_dir (CommonJob *job,
 		 GFile *src,
@@ -3861,11 +3897,6 @@ create_dest_dir (CommonJob *job,
 	}
 	nemo_file_changes_queue_file_added (*dest);
 
-	if (job->undo_info != NULL) {
-		nemo_file_undo_info_ext_add_origin_target_pair (NEMO_FILE_UNDO_INFO_EXT (job->undo_info),
-								    src, *dest);
-	}
-
 	return CREATE_DEST_DIR_SUCCESS;
 }
 
@@ -3899,8 +3930,11 @@ copy_move_directory (CopyMoveJob *copy_job,
 	gboolean local_skipped_file;
 	CommonJob *job;
 	GFileCopyFlags flags;
+	gboolean undo_recorded;
+	guint32 src_mode;
 
 	job = (CommonJob *)copy_job;
+	undo_recorded = copy_job->undo_recorded;
 
 	if (create_dest) {
 		switch (create_dest_dir (job, src, dest, same_fs, parent_dest_fs_type)) {
@@ -3917,6 +3951,8 @@ copy_move_directory (CopyMoveJob *copy_job,
 
 			case CREATE_DEST_DIR_SUCCESS:
 			default:
+				add_undo_pair (copy_job, src, *dest);
+				copy_job->undo_recorded = TRUE;
 				break;
 		}
 
@@ -4038,6 +4074,8 @@ copy_move_directory (CopyMoveJob *copy_job,
 		}
 	}
 
+	copy_job->undo_recorded = undo_recorded;
+
 	if (create_dest) {
 		flags = G_FILE_COPY_NOFOLLOW_SYMLINKS;
 		if (readonly_source_fs) {
@@ -4055,7 +4093,13 @@ copy_move_directory (CopyMoveJob *copy_job,
 	if (!job_aborted (job) && copy_job->is_move &&
 	    /* Don't delete source if there was a skipped file */
 	    !local_skipped_file) {
-		if (!file_delete_wrapper (src, job->cancellable, &error)) {
+		src_mode = create_dest || job->undo_info == NULL ? 0 : get_unix_mode (src);
+		if (file_delete_wrapper (src, job->cancellable, &error)) {
+			if (!create_dest && job->undo_info != NULL) {
+				nemo_file_undo_info_ext_add_merged_dir (NEMO_FILE_UNDO_INFO_EXT (job->undo_info),
+									src, src_mode);
+			}
+		} else {
 			if (job->skip_all_error) {
 				goto skip;
 			}
@@ -4747,6 +4791,10 @@ copy_move_file (CopyMoveJob *copy_job,
 		return;
 	}
 
+	if (debuting_files != NULL) {
+		copy_job->undo_source = src;
+	}
+
     target_is_desktop = (copy_job->desktop_location != NULL &&
                          g_file_equal (copy_job->desktop_location, dest_dir));
 
@@ -4916,10 +4964,7 @@ copy_move_file (CopyMoveJob *copy_job,
 						   FALSE);
 		}
 
-		if (job->undo_info != NULL) {
-			nemo_file_undo_info_ext_add_origin_target_pair (NEMO_FILE_UNDO_INFO_EXT (job->undo_info),
-									    src, dest);
-		}
+		add_undo_pair (copy_job, src, dest);
 
 		g_object_unref (dest);
 		return;
@@ -5412,6 +5457,8 @@ nemo_file_operations_copy (GList *files,
 {
 	CopyMoveJob *job;
 
+	g_return_if_fail (files != NULL);
+
 	job = op_job_new (CopyMoveJob, parent_window);
 	job->desktop_location = nemo_get_desktop_location ();
 	job->done_callback = done_callback;
@@ -5529,6 +5576,7 @@ static void
 move_file_prepare (CopyMoveJob *move_job,
 		   GFile *src,
 		   GFile *dest_dir,
+		   GFile *target,
 		   gboolean same_fs,
 		   char **dest_fs_type,
 		   GHashTable *debuting_files,
@@ -5557,8 +5605,9 @@ move_file_prepare (CopyMoveJob *move_job,
     if (src != NULL) {
         GFile *parent = g_file_get_parent (src);
 
-        if (parent != NULL && g_file_equal (move_job->desktop_location, parent)) {
-            source_is_desktop = TRUE;
+        if (parent != NULL) {
+            source_is_desktop = move_job->desktop_location != NULL &&
+                                g_file_equal (move_job->desktop_location, parent);
             g_object_unref (parent);
         }
     }
@@ -5569,8 +5618,10 @@ move_file_prepare (CopyMoveJob *move_job,
 	handled_invalid_filename = *dest_fs_type != NULL;
 
 	job = (CommonJob *)move_job;
+	move_job->undo_source = src;
 
-	dest = get_target_file (src, dest_dir, *dest_fs_type, same_fs);
+	dest = target != NULL ? g_object_ref (target) :
+		get_target_file (src, dest_dir, *dest_fs_type, same_fs);
 
 
 	/* Don't allow recursive move/copy into itself.
@@ -5646,11 +5697,9 @@ move_file_prepare (CopyMoveJob *move_job,
             nemo_file_changes_queue_schedule_position_remove (dest);
         }
 
-		if (job->undo_info != NULL) {
-			nemo_file_undo_info_ext_add_origin_target_pair (NEMO_FILE_UNDO_INFO_EXT (job->undo_info),
-									    src, dest);
-		}
+		add_undo_pair (move_job, src, dest);
 
+		g_object_unref (dest);
 		return;
 	}
 
@@ -5761,6 +5810,7 @@ move_file_prepare (CopyMoveJob *move_job,
 	/* Other error */
 	else {
 		if (job->skip_all_error) {
+			g_error_free (error);
 			goto out;
 		}
 		primary = f (_("Error while moving \"%B\"."), src);
@@ -5799,8 +5849,8 @@ move_files_prepare (CopyMoveJob *job,
 		    GList **fallbacks)
 {
 	CommonJob *common;
-	GList *l;
-	GFile *src;
+	GList *l, *target;
+	GFile *src, *dest_dir;
 	gboolean same_fs;
 	int i;
 	GdkPoint *point;
@@ -5813,6 +5863,7 @@ move_files_prepare (CopyMoveJob *job,
 	report_move_progress (job, total, left);
 
 	i = 0;
+	target = job->targets;
 	for (l = job->files;
 	     l != NULL && !job_aborted (common);
 	     l = l->next) {
@@ -5830,12 +5881,26 @@ move_files_prepare (CopyMoveJob *job,
 			same_fs = has_fs_id (src, dest_fs_id);
 		}
 
-		move_file_prepare (job, src, job->destination,
+		if (target != NULL) {
+			/* The targets can be on different filesystems */
+			g_clear_pointer (dest_fs_type, g_free);
+			dest_dir = g_file_get_parent (target->data);
+		} else {
+			dest_dir = g_object_ref (job->destination);
+		}
+
+		move_file_prepare (job, src, dest_dir,
+				   target != NULL ? target->data : NULL,
 				   same_fs, dest_fs_type,
 				   job->debuting_files,
 				   point,
 				   fallbacks,
 				   left);
+
+		g_object_unref (dest_dir);
+		if (target != NULL) {
+			target = target->next;
+		}
 		report_move_progress (job, total, --left);
 		i++;
 	}
@@ -5872,7 +5937,7 @@ move_files (CopyMoveJob *job,
 {
 	CommonJob *common;
 	GList *l;
-	GFile *src;
+	GFile *src, *dest_dir;
 	gboolean same_fs;
 	int i;
 	GdkPoint *point;
@@ -5903,13 +5968,20 @@ common = &job->common;
 		/* Set overwrite to true, as the user has
 		   selected overwrite on all toplevel items */
 		skipped_file = FALSE;
-		copy_move_file (job, src, job->destination,
+		if (job->targets != NULL) {
+			g_clear_pointer (dest_fs_type, g_free);
+			dest_dir = g_file_get_parent (fallback->precomputed_dest);
+		} else {
+			dest_dir = g_object_ref (job->destination);
+		}
+		copy_move_file (job, src, dest_dir,
 				same_fs, FALSE,
 				fallback->precomputed_dest,
 				dest_fs_type,
 				source_info, transfer_info,
 				job->debuting_files,
 				point, fallback->overwrite, &skipped_file, FALSE);
+		g_object_unref (dest_dir);
 		i++;
 	}
 }
@@ -5928,7 +6000,10 @@ move_job_done (gpointer user_data)
 	}
 
 	g_list_free_full (job->files, g_object_unref);
+	g_list_free_full (job->targets, g_object_unref);
+	g_list_free_full (job->recreate_dirs, nemo_file_operations_dir_free);
 	g_object_unref (job->destination);
+	g_clear_object (&job->desktop_location);
 	g_hash_table_unref (job->debuting_files);
 	g_free (job->icon_positions);
 
@@ -5936,6 +6011,60 @@ move_job_done (gpointer user_data)
 
 	nemo_file_changes_consume_changes (TRUE);
 	return FALSE;
+}
+
+void
+nemo_file_operations_dir_free (gpointer data)
+{
+	NemoFileOperationsDir *dir = data;
+
+	g_object_unref (dir->location);
+	g_free (dir);
+}
+
+/* Errors are left to the moves into these folders */
+static void
+recreate_dirs (CopyMoveJob *job)
+{
+	NemoFileOperationsDir *dir;
+	GFile *parent, *last_parent;
+	GList *l;
+
+	/* A folder comes after its contents in the list */
+	for (l = g_list_last (job->recreate_dirs); l != NULL; l = l->prev) {
+		dir = l->data;
+		dir->created = g_file_make_directory_with_parents (dir->location, job->common.cancellable, NULL);
+		if (dir->created) {
+			nemo_file_changes_queue_file_added (dir->location);
+		}
+	}
+
+	last_parent = NULL;
+	for (l = job->targets; l != NULL; l = l->next) {
+		parent = g_file_get_parent (l->data);
+		if (last_parent == NULL || !g_file_equal (parent, last_parent)) {
+			g_file_make_directory_with_parents (parent, job->common.cancellable, NULL);
+		}
+		g_clear_object (&last_parent);
+		last_parent = parent;
+	}
+	g_clear_object (&last_parent);
+}
+
+/* Last, since the folder may not have been writable */
+static void
+restore_dir_modes (CopyMoveJob *job)
+{
+	NemoFileOperationsDir *dir;
+	GList *l;
+
+	for (l = job->recreate_dirs; l != NULL; l = l->next) {
+		dir = l->data;
+		if (dir->created && dir->mode != 0) {
+			g_file_set_attribute_uint32 (dir->location, G_FILE_ATTRIBUTE_UNIX_MODE, dir->mode,
+						     G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL, NULL);
+		}
+	}
 }
 
 static gboolean
@@ -5963,12 +6092,17 @@ move_job (GIOSchedulerJob *io_job,
 
     nemo_progress_info_start (common->progress);
 
+	recreate_dirs (job);
+
 	verify_destination (&job->common,
 			    job->destination,
 			    &dest_fs_id,
 			    -1);
 	if (job_aborted (common)) {
 		goto aborted;
+	}
+	if (job->targets != NULL) {
+		g_clear_pointer (&dest_fs_id, g_free);
 	}
 
 	/* This moves all files that we can do without copy + delete */
@@ -6012,6 +6146,7 @@ move_job (GIOSchedulerJob *io_job,
 
  aborted:
     finish_writeback_pacer (job, job->destination);
+	restore_dir_modes (job);
 	g_list_free_full (fallbacks, move_file_copy_fallback_free);
 
 	g_free (dest_fs_id);
@@ -6034,6 +6169,8 @@ nemo_file_operations_move (GList *files,
 			       gpointer done_callback_data)
 {
 	CopyMoveJob *job;
+
+	g_return_if_fail (files != NULL);
 
 	job = op_job_new (CopyMoveJob, parent_window);
 	job->is_move = TRUE;
@@ -6074,6 +6211,50 @@ nemo_file_operations_move (GList *files,
     generate_initial_job_details (job->common.progress, OP_KIND_MOVE, job->files, job->destination);
 
     add_job_to_job_queue (move_job, job, job->common.cancellable, job->common.progress, OP_KIND_MOVE);
+}
+
+static gpointer
+copy_dir (gconstpointer src, gpointer data)
+{
+	const NemoFileOperationsDir *dir = src;
+	NemoFileOperationsDir *copy;
+
+	copy = g_new0 (NemoFileOperationsDir, 1);
+	copy->location = g_object_ref (dir->location);
+	copy->mode = dir->mode;
+
+	return copy;
+}
+
+void
+nemo_file_operations_move_to_targets (GList *files,
+				      GList *targets,
+				      GList *dirs,
+				      GtkWindow *parent_window,
+				      NemoCopyCallback done_callback,
+				      gpointer done_callback_data)
+{
+	CopyMoveJob *job;
+
+	g_return_if_fail (files != NULL);
+	g_return_if_fail (g_list_length (files) == g_list_length (targets));
+
+	job = op_job_new (CopyMoveJob, parent_window);
+	job->is_move = TRUE;
+	job->desktop_location = nemo_get_desktop_location ();
+	job->done_callback = done_callback;
+	job->done_callback_data = done_callback_data;
+	job->files = eel_g_object_list_copy (files);
+	job->targets = eel_g_object_list_copy (targets);
+	job->recreate_dirs = g_list_copy_deep (dirs, copy_dir, NULL);
+	job->destination = g_file_get_parent (targets->data);
+	job->debuting_files = g_hash_table_new_full (g_file_hash, (GEqualFunc)g_file_equal, g_object_unref, NULL);
+
+	inhibit_power_manager ((CommonJob *)job, _("Moving Files"));
+
+	generate_initial_job_details (job->common.progress, OP_KIND_MOVE, job->files, job->destination);
+
+	add_job_to_job_queue (move_job, job, job->common.cancellable, job->common.progress, OP_KIND_MOVE);
 }
 
 static void
@@ -6167,10 +6348,8 @@ link_file (CopyMoveJob *job,
 					      common->cancellable,
 					      &error)) {
 
-		if (common->undo_info != NULL) {
-			nemo_file_undo_info_ext_add_origin_target_pair (NEMO_FILE_UNDO_INFO_EXT (common->undo_info),
-									    src, dest);
-		}
+		job->undo_source = src;
+		add_undo_pair (job, src, dest);
 
 		g_free (path);
 		if (debuting_files) {
@@ -6364,6 +6543,8 @@ nemo_file_operations_link (GList *files,
 {
 	CopyMoveJob *job;
 
+	g_return_if_fail (files != NULL);
+
 	job = op_job_new (CopyMoveJob, parent_window);
 	job->done_callback = done_callback;
 	job->done_callback_data = done_callback_data;
@@ -6402,6 +6583,8 @@ nemo_file_operations_duplicate (GList *files,
 				    gpointer done_callback_data)
 {
 	CopyMoveJob *job;
+
+	g_return_if_fail (files != NULL);
 
 	job = op_job_new (CopyMoveJob, parent_window);
     job->desktop_location = nemo_get_desktop_location ();

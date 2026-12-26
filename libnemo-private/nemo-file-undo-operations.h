@@ -98,6 +98,9 @@ void nemo_file_undo_info_get_strings (NemoFileUndoInfo *self,
 					  gchar **redo_label,
 					  gchar **redo_description);
 
+/* TRUE if the operation ended without doing anything that could be undone */
+gboolean nemo_file_undo_info_is_empty (NemoFileUndoInfo *self);
+
 /* copy/move/duplicate/link/restore from trash */
 #define NEMO_TYPE_FILE_UNDO_INFO_EXT         (nemo_file_undo_info_ext_get_type ())
 #define NEMO_FILE_UNDO_INFO_EXT(o)           (G_TYPE_CHECK_INSTANCE_CAST ((o), NEMO_TYPE_FILE_UNDO_INFO_EXT, NemoFileUndoInfoExt))
@@ -124,9 +127,17 @@ NemoFileUndoInfo *nemo_file_undo_info_ext_new (NemoFileUndoOp op_type,
 						       gint item_count,
 						       GFile *src_dir,
 						       GFile *target_dir);
+/* Records that origin was copied, moved or linked to target. Contents of a
+ * folder that was itself recorded must be left out. Source is the selected
+ * item that this was done for, it is what redo starts from. */
 void nemo_file_undo_info_ext_add_origin_target_pair (NemoFileUndoInfoExt *self,
+							 GFile                   *source,
 							 GFile                   *origin,
 							 GFile                   *target);
+/* Records a folder that was removed after moving its contents elsewhere */
+void nemo_file_undo_info_ext_add_merged_dir (NemoFileUndoInfoExt *self,
+					     GFile               *dir,
+					     guint32              mode);
 
 /* create new file/folder */
 #define NEMO_TYPE_FILE_UNDO_INFO_CREATE         (nemo_file_undo_info_create_get_type ())
