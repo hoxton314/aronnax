@@ -3631,8 +3631,19 @@ get_target_file_for_link (GFile *src,
 	return dest;
 }
 
+/* What else we need to know about each file in a folder to copy it. Asking for
+ * it while listing the folder saves a query for each. */
+#define COPY_INFO_ATTRIBUTES \
+	G_FILE_ATTRIBUTE_STANDARD_NAME "," \
+	G_FILE_ATTRIBUTE_STANDARD_TYPE "," \
+	G_FILE_ATTRIBUTE_STANDARD_SIZE "," \
+	G_FILE_ATTRIBUTE_STANDARD_COPY_NAME "," \
+	G_FILE_ATTRIBUTE_TRASH_ORIG_PATH
+
+/* The src_info has the COPY_INFO_ATTRIBUTES, or is NULL if not known yet */
 static GFile *
 get_target_file_with_custom_name (GFile *src,
+				  GFileInfo *src_info,
 				  GFile *dest_dir,
 				  const char *dest_fs_type,
 				  gboolean same_fs,
@@ -3654,16 +3665,18 @@ get_target_file_with_custom_name (GFile *src,
 	}
 
 	if (dest == NULL && !same_fs) {
-		info = g_file_query_info (src,
-					  G_FILE_ATTRIBUTE_STANDARD_COPY_NAME ","
-					  G_FILE_ATTRIBUTE_TRASH_ORIG_PATH,
-					  0, NULL, NULL);
+		info = src_info != NULL ? g_object_ref (src_info) :
+			g_file_query_info (src,
+					   G_FILE_ATTRIBUTE_STANDARD_COPY_NAME ","
+					   G_FILE_ATTRIBUTE_TRASH_ORIG_PATH,
+					   0, NULL, NULL);
 
 		if (info) {
 			copyname = NULL;
 
 			/* if file is being restored from trash make sure it uses its original name */
-			if (g_file_has_uri_scheme (src, "trash")) {
+			if (g_file_has_uri_scheme (src, "trash") &&
+			    g_file_info_has_attribute (info, G_FILE_ATTRIBUTE_TRASH_ORIG_PATH)) {
 				copyname = g_path_get_basename (g_file_info_get_attribute_byte_string (info, G_FILE_ATTRIBUTE_TRASH_ORIG_PATH));
 			}
 
@@ -3697,7 +3710,7 @@ get_target_file (GFile *src,
 		 const char *dest_fs_type,
 		 gboolean same_fs)
 {
-	return get_target_file_with_custom_name (src, dest_dir, dest_fs_type, same_fs, NULL);
+	return get_target_file_with_custom_name (src, NULL, dest_dir, dest_fs_type, same_fs, NULL);
 }
 
 static gboolean
@@ -3789,6 +3802,7 @@ is_merge_into_link (GFile *src, GFile *dest, GError **error)
 
 static void copy_move_file (CopyMoveJob *job,
 			    GFile *src,
+			    GFileInfo *src_info,
 			    GFile *dest_dir,
 			    gboolean same_fs,
 			    gboolean unique_names,
@@ -4266,7 +4280,7 @@ copy_move_directory (CopyMoveJob *copy_job,
  retry:
 	error = NULL;
 	enumerator = g_file_enumerate_children (src,
-						G_FILE_ATTRIBUTE_STANDARD_NAME,
+						COPY_INFO_ATTRIBUTES,
 						G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
 						job->cancellable,
 						&error);
@@ -4277,7 +4291,7 @@ copy_move_directory (CopyMoveJob *copy_job,
 		       (info = g_file_enumerator_next_file (enumerator, job->cancellable, skip_error?NULL:&error)) != NULL) {
 			src_file = g_file_get_child (src,
 						     g_file_info_get_name (info));
-			copy_move_file (copy_job, src_file, *dest, same_fs, FALSE, NULL, &dest_fs_type,
+			copy_move_file (copy_job, src_file, info, *dest, same_fs, FALSE, NULL, &dest_fs_type,
 					source_info, transfer_info, NULL, NULL, FALSE, &local_skipped_file,
 					readonly_source_fs);
 			g_object_unref (src_file);
@@ -5043,6 +5057,7 @@ get_target_file_for_display_name (GFile *dir,
 static void
 copy_move_file (CopyMoveJob *copy_job,
 		GFile *src,
+		GFileInfo *src_info,
 		GFile *dest_dir,
 		gboolean same_fs,
 		gboolean unique_names,
@@ -5114,10 +5129,10 @@ copy_move_file (CopyMoveJob *copy_job,
 		dest = g_object_ref (precomputed_dest);
 	} else if (copy_job->target_name != NULL && debuting_files != NULL) {
 		/* Not for the contents of a folder */
-		dest = get_target_file_with_custom_name (src, dest_dir, *dest_fs_type, same_fs,
+		dest = get_target_file_with_custom_name (src, src_info, dest_dir, *dest_fs_type, same_fs,
 							 copy_job->target_name);
 	} else {
-		dest = get_target_file (src, dest_dir, *dest_fs_type, same_fs);
+		dest = get_target_file_with_custom_name (src, src_info, dest_dir, *dest_fs_type, same_fs, NULL);
 	}
 
 	/* Don't allow recursive move/copy into itself.
@@ -5208,9 +5223,9 @@ copy_move_file (CopyMoveJob *copy_job,
 	if (overwrite && is_merge_into_link (src, dest, &error)) {
 		res = FALSE;
 	} else if (copy_job->is_move) {
-		res = move_file (job, src, NULL, dest, flags, &pdata, &delayed, &error);
+		res = move_file (job, src, src_info, dest, flags, &pdata, &delayed, &error);
 	} else {
-		res = copy_file (job, src, NULL, dest, flags, &pdata, &error);
+		res = copy_file (job, src, src_info, dest, flags, &pdata, &error);
 	}
 
 	if (res) {
@@ -5550,7 +5565,7 @@ copy_files (CopyMoveJob *job,
 		}
 		if (dest) {
 			skipped_file = FALSE;
-			copy_move_file (job, src, dest,
+			copy_move_file (job, src, NULL, dest,
 					same_fs, unique_names,
 					NULL,
 					&dest_fs_type,
@@ -6276,7 +6291,7 @@ common = &job->common;
 		} else {
 			dest_dir = g_object_ref (job->destination);
 		}
-		copy_move_file (job, src, dest_dir,
+		copy_move_file (job, src, NULL, dest_dir,
 				same_fs, FALSE,
 				fallback->precomputed_dest,
 				dest_fs_type,
