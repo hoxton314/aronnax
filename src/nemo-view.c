@@ -4585,11 +4585,20 @@ directory_in_selection (NemoView *view, GList *selection)
 static void
 trash_or_delete_done_cb (GHashTable *debuting_uris,
 			 gboolean user_cancel,
-			 NemoView *view)
+			 gpointer user_data)
 {
-	if (user_cancel) {
-		view->details->selection_was_removed = FALSE;
+	GWeakRef *view_ref = user_data;
+	NemoView *view = g_weak_ref_get (view_ref);
+
+	if (view != NULL) {
+		if (user_cancel) {
+			view->details->selection_was_removed = FALSE;
+		}
+		g_object_unref (view);
 	}
+
+	g_weak_ref_clear (view_ref);
+	g_free (view_ref);
 }
 
 static void
@@ -4600,6 +4609,7 @@ trash_or_delete_files (GtkWindow *parent_window,
 {
 	GList *locations;
 	const GList *node;
+	GWeakRef *view_ref;
 
 	locations = NULL;
 	for (node = files; node != NULL; node = node->next) {
@@ -4609,10 +4619,14 @@ trash_or_delete_files (GtkWindow *parent_window,
 
 	locations = g_list_reverse (locations);
 
+	/* The job can outlive the view, waiting in the queue or for an answer */
+	view_ref = g_new0 (GWeakRef, 1);
+	g_weak_ref_init (view_ref, view);
+
 	nemo_file_operations_trash_or_delete (locations,
 						  parent_window,
-						  (NemoDeleteCallback) trash_or_delete_done_cb,
-						  view);
+						  trash_or_delete_done_cb,
+						  view_ref);
 	g_list_free_full (locations, g_object_unref);
 }
 
