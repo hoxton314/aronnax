@@ -12,6 +12,7 @@ import gettext
 import locale
 from collections import OrderedDict
 import subprocess
+import shutil
 import os
 
 import leconfig
@@ -86,7 +87,10 @@ class Row():
             icon_string = str(self.path.parent / real_string)
 
         if GLib.path_is_absolute(icon_string):
-            pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_size(icon_string, 16, 16)
+            try:
+                pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_size(icon_string, 16, 16)
+            except GLib.Error:
+                return None
             surface = Gdk.cairo_surface_create_from_pixbuf(pixbuf, self.scale_factor, None)
             return ("surface", surface)
 
@@ -308,7 +312,7 @@ class NemoActionsOrganizer(Gtk.Box):
         self.treeview.drag_source_add_text_targets()
         self.treeview.drag_dest_add_text_targets()
         self.treeview.connect("drag-begin", self.on_drag_begin)
-        self.treeview.connect("drag-end", self.on_drag_begin)
+        self.treeview.connect("drag-end", self.on_drag_end)
         self.treeview.connect("drag-motion", self.on_drag_motion)
         self.treeview.connect("drag-data-get", self.on_drag_data_get)
         self.treeview.connect("drag-data-received", self.on_drag_data_received)
@@ -348,6 +352,7 @@ class NemoActionsOrganizer(Gtk.Box):
                         self.builtin_shortcuts.append(BuiltinShortcut(label, accel))
 
     def reload_model(self, flat=False):
+        self.reload_pending = False
         self.updating_model = True
         self.model.clear()
 
@@ -369,7 +374,20 @@ class NemoActionsOrganizer(Gtk.Box):
                     except (ValueError, KeyError) as e:
                         print("Schema validation failed, ignoring saved layout: %s" % e)
                         raise
-            except (FileNotFoundError, ValueError, KeyError, json.decoder.JSONDecodeError):
+            except FileNotFoundError:
+                self.data = {
+                    'toplevel': []
+                }
+            except (OSError, ValueError, KeyError) as e:
+                # Saving would replace it, so keep what is there.
+                backup = "%s.bak" % JSON_FILE
+                try:
+                    shutil.copyfile(JSON_FILE, backup)
+                except OSError as copy_error:
+                    print("Could not back up the layout: %s" % copy_error)
+                    backup = None
+
+                GLib.idle_add(self.show_load_error, str(e), backup)
                 self.data = {
                     'toplevel': []
                 }
@@ -383,6 +401,26 @@ class NemoActionsOrganizer(Gtk.Box):
         self.update_row_controls()
 
         self.updating_model = False
+
+    def show_error(self, text, details):
+        dialog = Gtk.MessageDialog(
+            transient_for=self.main_window,
+            modal=True,
+            message_type=Gtk.MessageType.ERROR,
+            buttons=Gtk.ButtonsType.OK,
+            text=text,
+            secondary_text=details
+        )
+        dialog.run()
+        dialog.destroy()
+
+    def show_load_error(self, error, backup):
+        details = error
+        if backup is not None:
+            details += "\n\n" + _("A copy of it was kept in %s.") % backup
+
+        self.show_error(_("The saved layout could not be read, so the default one is shown."), details)
+        return GLib.SOURCE_REMOVE
 
     def monitor_action_dirs (self):
         data_dirs = GLib.get_system_data_dirs() + [GLib.get_user_data_dir()]
@@ -403,23 +441,48 @@ class NemoActionsOrganizer(Gtk.Box):
         if not file.get_basename().endswith(".nemo_action"):
             return
 
+        if self.needs_saved:
+            # Reloading would drop the changes made here, wait until they are saved or discarded.
+            self.reload_pending = True
+            return
+
         self.reload_model()
         self.update_treeview_state()
         self.set_needs_saved(False)
 
     def save_model(self):
-        # Save the modified model back to the JSON file
+        # Save the modified model back to the JSON file. Returns False if that failed.
         self.data["toplevel"] = self.serialize_model(None, self.model)
 
-        with open(JSON_FILE, 'w') as file:
-            json.dump(self.data, file, indent=2)
+        # Replace it in one step, and keep a symlink to it as it is.
+        target = os.path.realpath(JSON_FILE)
+        temporary = target + ".tmp"
+
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(temporary, 'w') as file:
+                json.dump(self.data, file, indent=2)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temporary, target)
+        except OSError as e:
+            self.show_error(_("The layout could not be saved."), str(e))
+            return False
+
+        return True
 
     def validate_tree(self, data):
+        if not isinstance(data, dict) or not isinstance(data.get('toplevel'), list):
+            raise ValueError("Missing the 'toplevel' list")
+
         # Iterate thru every node in the json tree and validate it
         for node in data['toplevel']:
             self.validate_node(node)
 
     def validate_node(self, node):
+        if not isinstance(node, dict):
+            raise ValueError("Invalid entry '%s' (must be an object)" % str(node))
+
         # Check that the node has a valid type
         keys = node.keys()
         if not ("uuid" in keys and "type" in keys):
@@ -462,6 +525,9 @@ class NemoActionsOrganizer(Gtk.Box):
             accel_str = node['accelerator']
 
             if accel_str not in ("", None):
+                if not isinstance(accel_str, str):
+                    raise ValueError("%s: Invalid accelerator '%s' (must be a string or null)" % (uuid, str(accel_str)))
+
                 key, mods = Gtk.accelerator_parse(accel_str)
                 if key == 0 and mods == 0:
                     raise ValueError("%s: Invalid accelerator string '%s'" % (uuid, accel_str))
@@ -469,20 +535,21 @@ class NemoActionsOrganizer(Gtk.Box):
             pass
 
         # Check that the node has a valid children list
-        try:
-            children = node['children']
-            if node["type"] in (ROW_TYPE_ACTION, ROW_TYPE_SEPARATOR):
-                print("%s: Action or separator node has children, ignoring them" % uuid)
-            else:
-                if not isinstance(children, list):
-                    raise ValueError("%s: Invalid 'children' (must be a list)")
-
-            # Check that the node's children are valid
-            for child in children:
-                self.validate_node(child)
-        except KeyError:
+        children = node.get('children')
+        if children is None:
             # not mandatory
-            pass
+            return
+
+        if node["type"] in (ROW_TYPE_ACTION, ROW_TYPE_SEPARATOR):
+            print("%s: Action or separator node has children, ignoring them" % uuid)
+            return
+
+        if not isinstance(children, list):
+            raise ValueError("%s: Invalid 'children' (must be a list)" % uuid)
+
+        # Check that the node's children are valid
+        for child in children:
+            self.validate_node(child)
 
     def load_installed_actions(self):
         # Load installed actions from the system
@@ -536,7 +603,7 @@ class NemoActionsOrganizer(Gtk.Box):
             else:
                 iter = model.append(parent, [new_hash(), uuid, row_type, Row(item, None, None, True)])
 
-                if 'children' in item:
+                if item.get('children'):
                     self.fill_model(model, iter, item['children'], installed_actions)
 
         # Don't run the following code during recursion, only add untracked actions to the root node
@@ -775,9 +842,15 @@ class NemoActionsOrganizer(Gtk.Box):
         self.move_selection_down_one()
 
     def on_save_clicked(self, button):
-        self.save_model()
+        if not self.save_model():
+            return
+
         self.save_disabled_list()
         self.set_needs_saved(False)
+
+        if self.reload_pending:
+            self.reload_model()
+            self.update_treeview_state()
 
     def on_discard_changes_clicked(self, button):
         self.set_needs_saved(False)
@@ -959,7 +1032,7 @@ class NemoActionsOrganizer(Gtk.Box):
                 if accel_string is not None:
                     row_key, row_mod = Gtk.accelerator_parse(accel_string)
                     if row_key == key and row_mod == mods:
-                        label = f"\n\n<b>{row.get_label()}</b>\n\n"
+                        label = f"\n\n<b>{GLib.markup_escape_text(row.get_label())}</b>\n\n"
                         dialog = Gtk.MessageDialog(
                             transient_for=self.main_window,
                             modal=True,
@@ -1016,10 +1089,10 @@ class NemoActionsOrganizer(Gtk.Box):
         row = model.get_value(iter, ROW_OBJ)
 
         if row_type == ROW_TYPE_SUBMENU:
-            cell.set_property("markup", "<b>%s</b>" % row.get_label())
+            cell.set_property("markup", "<b>%s</b>" % GLib.markup_escape_text(row.get_label()))
             cell.set_property("weight", Pango.Weight.BOLD)
         else:
-            cell.set_property("markup", row.get_label())
+            cell.set_property("markup", GLib.markup_escape_text(row.get_label()))
             cell.set_property("weight", Pango.Weight.NORMAL if row.enabled else Pango.Weight.ULTRALIGHT)
             cell.set_property("style", Pango.Style.NORMAL if row.enabled else Pango.Style.ITALIC)
 
@@ -1517,7 +1590,8 @@ class NemoActionsOrganizer(Gtk.Box):
                 return False
 
             if response == Gtk.ResponseType.YES:
-                self.save_model()
+                if not self.save_model():
+                    return False
                 self.save_disabled_list()
 
         for monitor in self.monitors:
