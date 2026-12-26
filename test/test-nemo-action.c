@@ -211,6 +211,14 @@ test_gsettings_condition (Fixture *f, gconstpointer data)
     g_test_assert_expected_messages ();
 }
 
+static void
+test_exec_condition (Fixture *f, gconstpointer data)
+{
+    g_assert_true (is_visible (f, "Conditions=exec true;", "a"));
+    g_assert_false (is_visible (f, "Conditions=exec false;", "a"));
+    g_assert_false (is_visible (f, "Conditions=exec <missing-script %F>;", "a"));
+}
+
 #define add(path, func) g_test_add (path, Fixture, NULL, set_up, func, tear_down)
 
 int
@@ -228,6 +236,7 @@ main (int argc, char *argv[])
     add ("/action/exec/nested-shell", test_exec_nested_shell);
 
     add ("/action/condition/gsettings", test_gsettings_condition);
+    add ("/action/condition/exec", test_exec_condition);
 
     return g_test_run ();
 }

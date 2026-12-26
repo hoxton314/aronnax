@@ -1837,6 +1837,8 @@ check_exec_condition (NemoAction  *action,
             DEBUG ("Error spawning exec condition: %s\n",
                    error->message);
             g_error_free (error);
+            g_string_free (exec, TRUE);
+            return FALSE;
         }
 
     DEBUG ("Action checking exec condition '%s' returned: %d", exec->str, return_code);
