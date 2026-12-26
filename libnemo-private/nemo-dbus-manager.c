@@ -111,7 +111,8 @@ handle_copy_uris (NemoDBusFileOperations *object,
     source_files = g_list_prepend (source_files,
                                    g_file_new_for_uri (sources[idx]));
 
-  nemo_file_operations_copy (source_files, NULL,
+  if (source_files != NULL)
+    nemo_file_operations_copy (source_files, NULL,
                                  dest_dir,
                                  NULL, NULL, NULL);
 
@@ -138,7 +139,8 @@ handle_move_uris (NemoDBusFileOperations *object,
     source_files = g_list_prepend (source_files,
                                    g_file_new_for_uri (sources[idx]));
 
-  nemo_file_operations_move (source_files, NULL,
+  if (source_files != NULL)
+    nemo_file_operations_move (source_files, NULL,
                                  dest_dir,
                                  NULL, NULL, NULL);
 
