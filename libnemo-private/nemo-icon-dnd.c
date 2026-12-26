@@ -2105,6 +2105,15 @@ nemo_icon_dnd_fini (NemoIconContainer *container)
 	g_return_if_fail (NEMO_IS_ICON_CONTAINER (container));
 
 	if (container->details->dnd_info != NULL) {
+		/* It's realized again if the tab moves to another window */
+		g_signal_handlers_disconnect_by_func (container, drag_begin_callback, NULL);
+		g_signal_handlers_disconnect_by_func (container, drag_data_get_callback, NULL);
+		g_signal_handlers_disconnect_by_func (container, drag_end_callback, NULL);
+		g_signal_handlers_disconnect_by_func (container, drag_data_received_callback, NULL);
+		g_signal_handlers_disconnect_by_func (container, drag_motion_callback, NULL);
+		g_signal_handlers_disconnect_by_func (container, drag_drop_callback, NULL);
+		g_signal_handlers_disconnect_by_func (container, drag_leave_callback, NULL);
+
 		stop_auto_scroll (container);
 
 		nemo_drag_finalize (&container->details->dnd_info->drag_info);
