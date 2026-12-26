@@ -2966,6 +2966,13 @@ nemo_window_split_view_off (NemoWindow *window)
 		if (pane != active_pane) {
             g_clear_object (&window->details->secondary_pane_last_location);
             window->details->secondary_pane_last_location = nemo_window_slot_get_location (pane->active_slot);
+
+            /* The results are gone with the pane */
+            if (window->details->secondary_pane_last_location != NULL &&
+                g_file_has_uri_scheme (window->details->secondary_pane_last_location, "x-nemo-search")) {
+                g_clear_object (&window->details->secondary_pane_last_location);
+            }
+
 			nemo_window_close_pane (window, pane);
 		}
 	}
