@@ -772,6 +772,12 @@ action_show_hide_search_callback (GtkAction *action,
 	slot = pane->active_slot;
 
 	if (gtk_toggle_action_get_active (GTK_TOGGLE_ACTION (action))) {
+	    if (slot->location == NULL) {
+	        /* Still loading, there is nothing to search yet */
+	        gtk_toggle_action_set_active (GTK_TOGGLE_ACTION (action), FALSE);
+	        return;
+	    }
+
 	    remember_focus_widget (pane);
 	    nemo_window_slot_set_query_editor_visible (slot, TRUE);
 	} else {

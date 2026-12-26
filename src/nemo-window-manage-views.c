@@ -1839,6 +1839,13 @@ nemo_window_slot_stop_loading (NemoWindowSlot *slot)
 
 	window = nemo_window_slot_get_window (slot);
 
+	if (slot->location == NULL) {
+		/* A new tab has nothing to go back to */
+		end_location_change (slot);
+		nemo_window_pane_close_slot (slot->pane, slot);
+		return;
+	}
+
 	nemo_view_stop_loading (slot->content_view);
 
 	if (slot->new_content_view != NULL) {
@@ -1858,8 +1865,12 @@ nemo_window_slot_set_content_view (NemoWindowSlot *slot,
 	char *uri;
 
 	g_assert (slot != NULL);
-	g_assert (slot->location != NULL);
 	g_assert (id != NULL);
+
+	/* A new tab whose location is still loading */
+	if (slot->location == NULL) {
+		return;
+	}
 
 	uri = nemo_window_slot_get_location_uri (slot);
 	DEBUG ("Change view of window %s to %s", uri, id);
