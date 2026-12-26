@@ -35,3 +35,23 @@ test('Content Search test',
   ),
   args: []
 )
+
+test('Search test',
+  executable('test-nemo-search',
+    [ 'test-nemo-search.c' ],
+    include_directories: [ rootInclude, ],
+    dependencies: [ gtk, nemo_private ],
+    c_args: [ '-DSCHEMA_DIR="@0@"'.format(meson.project_source_root() / 'libnemo-private') ],
+  ),
+  timeout: 60,
+)
+
+helper_args = [ files('../search-helpers/nemo-odf-to-txt') ]
+if get_option('search_helpers')
+  helper_args += mso_to_txt
+endif
+
+test('Search helpers test',
+  find_program('python3'),
+  args: [ files('test-search-helpers.py') ] + helper_args,
+)
