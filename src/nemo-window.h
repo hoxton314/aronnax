@@ -153,6 +153,10 @@ void     nemo_window_back_or_forward      (NemoWindow *window,
                                                gboolean        back,
                                                guint           distance,
                                                NemoWindowOpenFlags flags);
+void     nemo_window_slot_back_or_forward (NemoWindowSlot *slot,
+                                               gboolean        back,
+                                               guint           distance,
+                                               NemoWindowOpenFlags flags);
 void     nemo_window_split_view_on        (NemoWindow *window);
 void     nemo_window_split_view_off       (NemoWindow *window);
 gboolean nemo_window_split_view_showing   (NemoWindow *window);

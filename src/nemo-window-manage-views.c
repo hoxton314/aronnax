@@ -1911,14 +1911,22 @@ nemo_window_back_or_forward (NemoWindow *window,
 				 guint distance,
 				 NemoWindowOpenFlags flags)
 {
-	NemoWindowSlot *slot;
+	nemo_window_slot_back_or_forward (nemo_window_get_active_slot (window),
+					  back, distance, flags);
+}
+
+void
+nemo_window_slot_back_or_forward (NemoWindowSlot *slot,
+				  gboolean back,
+				  guint distance,
+				  NemoWindowOpenFlags flags)
+{
 	GList *list;
 	GFile *location;
         guint len;
         NemoBookmark *bookmark;
 	GFile *old_location;
 
-	slot = nemo_window_get_active_slot (window);
 	list = back ? slot->back_list : slot->forward_list;
 
         len = (guint) g_list_length (list);
