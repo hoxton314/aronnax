@@ -5626,7 +5626,7 @@ icon_destroy (NemoIconContainer *container,
 	was_selected = icon->is_selected;
 
 	if (details->keyboard_focus == icon ||
-	    details->keyboard_focus == NULL) {
+	    (details->keyboard_focus == NULL && was_selected)) {
 		if (icon_to_focus != NULL) {
 			set_keyboard_focus (container, icon_to_focus);
 		} else {
