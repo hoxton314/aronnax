@@ -226,6 +226,114 @@ test_trash_keeps_similar_favorites (void)
     xapp_favorites_remove (favorites, sibling_uri);
 }
 
+/* Another filesystem for moves that need to copy, or NULL */
+static char *
+other_filesystem (void)
+{
+    const char *candidates[] = { "/var/tmp", "/dev/shm", NULL };
+    GStatBuf here, there;
+    int i;
+
+    g_assert_cmpint (g_stat (scratch, &here), ==, 0);
+    for (i = 0; candidates[i] != NULL; i++) {
+        g_autofree char *dir = g_build_filename (candidates[i], "nemo-test-XXXXXX", NULL);
+
+        if (g_stat (candidates[i], &there) == 0 && there.st_dev != here.st_dev && g_mkdtemp (dir) != NULL) {
+            return g_steal_pointer (&dir);
+        }
+    }
+    return NULL;
+}
+
+/* Stands in for a full disk */
+static void
+limit_file_size (rlim_t size)
+{
+    struct rlimit limit;
+
+    getrlimit (RLIMIT_FSIZE, &limit);
+    limit.rlim_cur = size;
+    setrlimit (RLIMIT_FSIZE, &limit);
+}
+
+static void
+test_failed_copy (void)
+{
+    /* Small file, and one large enough for a temporary name */
+    const char *sizes[] = { "3M", "20M" };
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        g_autofree char *setup = g_strdup_printf ("head -c %s /dev/zero > src/new; cp src/new src/old; echo original > dst/old", sizes[i]);
+
+        start (setup);
+        limit_file_size (2 * 1024 * 1024);
+        nemo_file_operations_copy (files ("src/new", "src/old", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        run_operations ();
+        limit_file_size (RLIM_INFINITY);
+        g_assert_cmpint (n_errors, ==, 2);
+        assert_tree ("dst", "old");
+        assert_contents ("dst/old", "original\n");
+    }
+}
+
+static void
+test_replace_file (void)
+{
+    g_autofree char *state = NULL;
+
+    start ("echo new > src/a; chmod 640 src/a; touch -d 2001-02-03 src/a; echo old > dst/a; chmod 600 dst/a; "
+           "echo new > src/b; echo target > real; ln -s ../real dst/b; "
+           "echo new > src/c; mkdir ro; echo old > ro/c; chmod 555 ro");
+    nemo_file_operations_copy (files ("src/a", "src/b", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (n_errors, ==, 0);
+    nemo_file_operations_copy (files ("src/c", NULL), NULL, file ("ro"), NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (n_errors, ==, 1);
+    assert_tree ("dst", "a b");
+    assert_contents ("dst/a", "new\n");
+    assert_contents ("dst/b", "new\n");
+    assert_contents ("real", "target\n");
+    assert_tree ("ro", "c");
+    assert_contents ("ro/c", "old\n");
+    state = sh ("stat -c %a-%y dst/a | cut -c1-14; chmod 755 ro");
+    g_assert_cmpstr (state, ==, "640-2001-02-03");
+}
+
+static void
+test_cancelled_copy (void)
+{
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        NemoProgressInfo *info;
+
+        start ("head -c 300M /dev/zero > src/big; echo original > dst/big");
+        if (i == 0) {
+            g_free (sh ("rm dst/big"));
+        }
+        nemo_file_operations_copy (files ("src/big", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        info = g_object_ref (nemo_progress_info_manager_get_all_infos (NEMO_PROGRESS_INFO_MANAGER (progress_manager))->data);
+        /* Wait for the temporary file */
+        while (TRUE) {
+            g_autofree char *partial = sh ("ls dst | grep part");
+
+            if (*partial != '\0' || nemo_progress_info_get_is_finished (info)) {
+                break;
+            }
+            g_main_context_iteration (NULL, FALSE);
+        }
+        nemo_progress_info_cancel (info);
+        run_operations ();
+        g_object_unref (info);
+        assert_tree ("dst", i == 0 ? "" : "big");
+        if (i == 1) {
+            assert_contents ("dst/big", "original\n");
+        }
+    }
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -257,6 +365,8 @@ main (int argc, char *argv[])
     /* No session bus to inhibit suspend on, no trash:/// to monitor */
     g_log_set_always_fatal (G_LOG_FATAL_MASK | G_LOG_LEVEL_ERROR);
 
+    signal (SIGXFSZ, SIG_IGN);
+
     nemo_global_preferences_init ();
     g_settings_set_boolean (nemo_preferences, NEMO_PREFERENCES_CONFIRM_TRASH, FALSE);
     /* The application's progress window keeps this alive */
@@ -264,6 +374,9 @@ main (int argc, char *argv[])
 
     g_test_add_func ("/file-operations/replace-folder-keeps-link-target", test_replace_folder_keeps_link_target);
     g_test_add_func ("/file-operations/replace-parent-of-source", test_replace_parent_of_source);
+    g_test_add_func ("/file-operations/failed-copy", test_failed_copy);
+    g_test_add_func ("/file-operations/replace-file", test_replace_file);
+    g_test_add_func ("/file-operations/cancelled-copy", test_cancelled_copy);
     g_test_add_func ("/file-operations/trash-keeps-similar-favorites", test_trash_keeps_similar_favorites);
 
     result = g_test_run ();

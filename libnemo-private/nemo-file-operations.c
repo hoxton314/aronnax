@@ -32,6 +32,8 @@
 #include <stdarg.h>
 #include <locale.h>
 #include <math.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <stdlib.h>
@@ -4215,6 +4217,262 @@ copy_file_progress_callback (goffset current_num_bytes,
 	}
 }
 
+/* New files from this size on are copied under a temporary name, so that a
+ * copy cut short by a crash or logout can't pass for the finished file. */
+#define PARTIAL_NAME_MIN_SIZE (16 * 1024 * 1024)
+
+/* Seconds a server gets to remove an incomplete file */
+#define REMOVE_PARTIAL_TIMEOUT 10
+
+static gboolean
+cancel_on_timeout (gpointer data)
+{
+	g_cancellable_cancel (G_CANCELLABLE (data));
+	return G_SOURCE_REMOVE;
+}
+
+static void
+remove_partial_file (GFile *file)
+{
+	GCancellable *cancellable;
+	GSource *timeout;
+
+	if (g_file_is_native (file)) {
+		char *path = g_file_get_path (file);
+
+		g_unlink (path);
+		g_free (path);
+		return;
+	}
+
+	/* The job may have been cancelled because the server doesn't respond,
+	 * so don't use its cancellable, but don't wait forever either. */
+	cancellable = g_cancellable_new ();
+	timeout = g_timeout_source_new_seconds (REMOVE_PARTIAL_TIMEOUT);
+	g_source_set_callback (timeout, cancel_on_timeout, g_object_ref (cancellable), g_object_unref);
+	g_source_attach (timeout, NULL);
+
+	g_file_delete (file, cancellable, NULL);
+
+	g_source_destroy (timeout);
+	g_source_unref (timeout);
+	g_object_unref (cancellable);
+}
+
+static GFile *
+get_partial_file (GFile *dest)
+{
+	GFile *dest_dir, *partial;
+	char *basename, *name;
+	guint32 id;
+
+	id = g_random_int () & 0xffffff;
+	basename = g_file_get_basename (dest);
+	name = g_strdup_printf ("%s.%06x.part", basename, id);
+	if (strlen (name) > NAME_MAX) {
+		g_free (name);
+		name = g_strdup_printf ("%06x.part", id);
+	}
+
+	dest_dir = g_file_get_parent (dest);
+	partial = g_file_get_child (dest_dir, name);
+
+	g_object_unref (dest_dir);
+	g_free (basename);
+	g_free (name);
+
+	return partial;
+}
+
+static gboolean
+is_on_fuse (GFile *file)
+{
+	GFile *dir;
+	char *fs_type;
+	gboolean res;
+
+	dir = g_file_get_parent (file);
+	fs_type = query_fs_type (dir, NULL);
+	res = strcmp (fs_type, "fuse") == 0;
+
+	g_free (fs_type);
+	g_object_unref (dir);
+
+	return res;
+}
+
+static gboolean
+native_file_exists (GFile *file, GStatBuf *statbuf)
+{
+	char *path;
+	gboolean res;
+
+	path = g_file_get_path (file);
+	res = g_lstat (path, statbuf) == 0;
+	g_free (path);
+
+	return res;
+}
+
+static void
+sync_native_file (GFile *file)
+{
+	char *path;
+	int fd;
+
+	path = g_file_get_path (file);
+	fd = g_open (path, O_RDONLY | O_CLOEXEC, 0);
+	if (fd >= 0) {
+		fsync (fd);
+		close (fd);
+	}
+	g_free (path);
+}
+
+/* Like g_file_copy(), but a copy that fails or is cancelled part way doesn't
+ * leave a truncated file, nor replace an existing one with it. */
+static gboolean
+copy_file (CommonJob *job,
+	   GFile *src,
+	   GFileInfo *src_info,
+	   GFile *dest,
+	   GFileCopyFlags flags,
+	   ProgressData *pdata,
+	   GError **error)
+{
+	GFileInfo *info;
+	GFile *partial;
+	GStatBuf dest_stat;
+	GError *local_error;
+	gboolean dest_exists, use_partial, res;
+
+	local_error = NULL;
+
+	if (!g_file_is_native (dest)) {
+		/* Replacing is up to the backend here: renaming over a file isn't
+		 * supported everywhere, and we'd only find out after uploading. */
+		res = g_file_copy (src, dest, flags, job->cancellable,
+				   copy_file_progress_callback, pdata, &local_error);
+		if (!res && !(flags & G_FILE_COPY_OVERWRITE) &&
+		    pdata->last_size > 0 && !IS_IO_ERROR (local_error, EXISTS)) {
+			remove_partial_file (dest);
+		}
+		if (!res) {
+			g_propagate_error (error, local_error);
+		}
+		return res;
+	}
+
+	dest_exists = native_file_exists (dest, &dest_stat);
+	use_partial = FALSE;
+
+	if (dest_exists ? (flags & G_FILE_COPY_OVERWRITE) && !S_ISDIR (dest_stat.st_mode) : TRUE) {
+		info = src_info != NULL ? g_object_ref (src_info) :
+			g_file_query_info (src,
+					   G_FILE_ATTRIBUTE_STANDARD_TYPE ","
+					   G_FILE_ATTRIBUTE_STANDARD_SIZE,
+					   G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+					   job->cancellable, NULL);
+		if (info != NULL) {
+			/* A FUSE filesystem may not be able to rename, or do it by
+			 * copying the file again. */
+			use_partial = g_file_info_get_file_type (info) == G_FILE_TYPE_REGULAR &&
+				(dest_exists ||
+				 (g_file_info_get_attribute_uint64 (info, G_FILE_ATTRIBUTE_STANDARD_SIZE) >= PARTIAL_NAME_MIN_SIZE &&
+				  !is_on_fuse (dest)));
+			g_object_unref (info);
+		}
+	}
+
+	if (use_partial) {
+		partial = get_partial_file (dest);
+		res = g_file_copy (src, partial, flags & ~G_FILE_COPY_OVERWRITE, job->cancellable,
+				   copy_file_progress_callback, pdata, &local_error);
+
+		if (res) {
+			if (dest_exists) {
+				/* As GIO does before replacing a file */
+				sync_native_file (partial);
+			}
+			res = g_file_move (partial, dest,
+					   (flags & G_FILE_COPY_OVERWRITE) |
+					   G_FILE_COPY_NOFOLLOW_SYMLINKS |
+					   G_FILE_COPY_NO_FALLBACK_FOR_MOVE,
+					   job->cancellable, NULL, NULL, &local_error);
+			if (!res) {
+				remove_partial_file (partial);
+				/* Fall back if this can't be renamed */
+				use_partial = IS_IO_ERROR (local_error, EXISTS) ||
+					IS_IO_ERROR (local_error, IS_DIRECTORY) ||
+					IS_IO_ERROR (local_error, CANCELLED);
+			}
+		} else if (native_file_exists (partial, &dest_stat)) {
+			remove_partial_file (partial);
+		} else {
+			/* Fall back if the temporary file can't be created, for
+			 * example because its name is too long for the filesystem.
+			 * But when there is no space for it, GIO would truncate the
+			 * existing file. */
+			use_partial = IS_IO_ERROR (local_error, NO_SPACE) ||
+				IS_IO_ERROR (local_error, CANCELLED);
+		}
+		g_object_unref (partial);
+
+		if (res) {
+			return TRUE;
+		}
+		if (use_partial) {
+			g_propagate_error (error, local_error);
+			return FALSE;
+		}
+
+		g_clear_error (&local_error);
+		pdata->transfer_info->num_bytes -= pdata->last_size;
+		pdata->last_size = 0;
+	}
+
+	res = g_file_copy (src, dest, flags, job->cancellable,
+			   copy_file_progress_callback, pdata, &local_error);
+	if (!res) {
+		if (!dest_exists &&
+		    !IS_IO_ERROR (local_error, EXISTS) &&
+		    !IS_IO_ERROR (local_error, WOULD_RECURSE)) {
+			remove_partial_file (dest);
+		}
+		g_propagate_error (error, local_error);
+	}
+
+	return res;
+}
+
+/* Like g_file_move(), but copies with copy_file() if needed */
+static gboolean
+move_file (CommonJob *job,
+	   GFile *src,
+	   GFileInfo *src_info,
+	   GFile *dest,
+	   GFileCopyFlags flags,
+	   ProgressData *pdata,
+	   GError **error)
+{
+	GError *local_error;
+
+	local_error = NULL;
+	if (g_file_move (src, dest, flags | G_FILE_COPY_NO_FALLBACK_FOR_MOVE, job->cancellable,
+			 copy_file_progress_callback, pdata, &local_error)) {
+		return TRUE;
+	}
+
+	if (!IS_IO_ERROR (local_error, NOT_SUPPORTED)) {
+		g_propagate_error (error, local_error);
+		return FALSE;
+	}
+	g_error_free (local_error);
+
+	return copy_file (job, src, src_info, dest, flags | G_FILE_COPY_ALL_METADATA, pdata, error) &&
+		g_file_delete (src, job->cancellable, error);
+}
+
 static gboolean
 test_dir_is_parent (GFile *child, GFile *root)
 {
@@ -4569,19 +4827,9 @@ copy_move_file (CopyMoveJob *copy_job,
 	pdata.transfer_info = transfer_info;
 
 	if (copy_job->is_move) {
-		res = g_file_move (src, dest,
-				   flags,
-				   job->cancellable,
-				   copy_file_progress_callback,
-				   &pdata,
-				   &error);
+		res = move_file (job, src, NULL, dest, flags, &pdata, &error);
 	} else {
-		res = g_file_copy (src, dest,
-				   flags,
-				   job->cancellable,
-				   copy_file_progress_callback,
-				   &pdata,
-				   &error);
+		res = copy_file (job, src, NULL, dest, flags, &pdata, &error);
 	}
 
 	if (res) {
