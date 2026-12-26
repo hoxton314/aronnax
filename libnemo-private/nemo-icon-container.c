@@ -5594,11 +5594,11 @@ selection_changed_at_idle_callback (gpointer data)
 	NemoIconContainer *container;
 
 	container = NEMO_ICON_CONTAINER (data);
+	container->details->selection_changed_id = 0;
 
 	g_signal_emit (container,
 		       signals[SELECTION_CHANGED], 0);
 
-	container->details->selection_changed_id = 0;
 	return FALSE;
 }
 
@@ -5659,7 +5659,7 @@ icon_destroy (NemoIconContainer *container,
 
 	icon_free (icon);
 
-	if (was_selected) {
+	if (was_selected && details->selection_changed_id == 0) {
 		/* Coalesce multiple removals causing multiple selection_changed events */
 		details->selection_changed_id = g_idle_add (selection_changed_at_idle_callback, container);
 	}
