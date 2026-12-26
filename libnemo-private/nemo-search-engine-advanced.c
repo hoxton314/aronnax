@@ -77,6 +77,7 @@ typedef struct {
     gboolean file_case_sensitive;
     gboolean file_use_regex;
     gboolean location_supports_content_search;
+    gboolean invalid_pattern;
 
     GTimer *timer;
 } SearchThreadData;
@@ -437,6 +438,7 @@ search_thread_data_new (NemoSearchEngineAdvanced *engine,
             if (error != NULL) {
                 g_warning ("Filename pattern is invalid: code %d - %s", error->code, error->message);
             }
+            data->invalid_pattern = TRUE;
             g_clear_error (&error);
         } else {
             DEBUG ("regex is '%s'", g_regex_get_pattern (data->filename_re));
@@ -533,6 +535,7 @@ search_thread_data_new (NemoSearchEngineAdvanced *engine,
                 // TODO: Maybe do something in the ui, make the info bar red?
                 g_warning ("Content pattern is invalid: code %d - %s", error->code, error->message);
             }
+            data->invalid_pattern = TRUE;
             g_clear_error (&error);
         } else {
             DEBUG ("regex is '%s'", g_regex_get_pattern (data->content_re));
@@ -1025,9 +1028,7 @@ visit_directory (GFile *dir, SearchThreadData *data)
 		normalized = g_utf8_normalize (display_name, -1, G_NORMALIZE_NFD);
 
         if (data->file_use_regex) {
-            GMatchInfo *match_info;
-            hit = g_regex_match (data->filename_re, normalized, 0, &match_info);
-            g_match_info_unref (match_info);
+            hit = g_regex_match (data->filename_re, normalized, 0, NULL);
         } else {
             gchar *cased;
 
@@ -1184,7 +1185,8 @@ search_thread_func (gpointer user_data)
 		g_object_unref (info);
 	}
 
-    while (!g_cancellable_is_cancelled (data->cancellable) &&
+    while (!data->invalid_pattern &&
+           !g_cancellable_is_cancelled (data->cancellable) &&
            (dir = g_queue_pop_head (data->directories)) != NULL) {
 
 		visit_directory (dir, data);
