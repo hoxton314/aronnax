@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the xdg-desktop-portal FileChooser backend of an installed Aronnax.
 
-Usage: xvfb-run dbus-run-session -- test/test-portal.py /path/to/aronnax
+Usage: dbus-run-session -- test/test-portal.py /path/to/aronnax
 
 Needs a display and a private session bus. Uses throwaway HOME/XDG dirs.
 """
@@ -43,8 +43,20 @@ class Request:
         self.response, self.results = bus.call_finish(result).unpack()
 
     def close(self):
+        def closed(bus, result):
+            try:
+                bus.call_finish(result)
+            except GLib.Error as error:
+                # On a busy machine the app may not have got to the request yet.
+                if error.matches(Gio.dbus_error_quark(), Gio.DBusError.UNKNOWN_METHOD) or \
+                        error.matches(Gio.dbus_error_quark(), Gio.DBusError.UNKNOWN_OBJECT):
+                    GLib.timeout_add(500, self.close)
+                else:
+                    raise
+
         self.bus.call(NAME, self.handle, 'org.freedesktop.impl.portal.Request', 'Close',
-                      None, None, Gio.DBusCallFlags.NONE, -1, None, None)
+                      None, None, Gio.DBusCallFlags.NONE, -1, None, closed)
+        return GLib.SOURCE_REMOVE
 
 
 def iterate(seconds, until=lambda: False):
@@ -60,7 +72,7 @@ def expect_open_then_close(bus, what, method, options):
     iterate(3, lambda: request.response is not None)
     assert request.response is None, '%s: the picker closed by itself: %s' % (what, request.response)
     request.close()
-    iterate(5, lambda: request.response is not None)
+    iterate(30, lambda: request.response is not None)
     assert request.response == CANCELLED, '%s: Close gave %s' % (what, request.response)
     print('ok:', what)
 
@@ -98,7 +110,7 @@ def main():
                                    {'files': GLib.Variant('aay', [b'a.txt\0', b'b.txt\0'])})
 
             request = Request(bus, 'SaveFiles', {'files': GLib.Variant('aay', [b'../a.txt\0'])})
-            iterate(5, lambda: request.response is not None)
+            iterate(30, lambda: request.response is not None)
             assert request.response == OTHER, 'path in a name gave %s' % request.response
             print('ok: path in a name is refused')
 

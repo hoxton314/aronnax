@@ -81,7 +81,10 @@ jobs:
           GDK_BACKEND: x11
         run: |
           meson install -C build --quiet
-          xvfb-run -a dbus-run-session -- test/test-portal.py /usr/bin/aronnax
+          # Not xvfb-run: it fails when the X server is gone before it can kill it.
+          Xvfb :99 -screen 0 1280x1024x24 -noreset &
+          sleep 2
+          DISPLAY=:99 dbus-run-session -- test/test-portal.py /usr/bin/aronnax
 
   lint:
     runs-on: ubuntu-latest
