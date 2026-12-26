@@ -187,6 +187,7 @@ static void   set_columns_settings_from_metadata_and_preferences (NemoListView *
 static void   queue_update_visible_icons (NemoListView *view, gint delay);
 static NemoZoomLevel nemo_list_view_get_zoom_level (NemoView *view);
 static void   prioritize_visible_files (NemoListView *view);
+static void   activate_selected_items (NemoListView *view);
 
 G_DEFINE_TYPE (NemoListView, nemo_list_view, NEMO_TYPE_VIEW);
 
@@ -360,20 +361,44 @@ preview_selected_items (NemoListView *view)
 	}
 }
 
+static gboolean
+rename_in_progress (NemoListView *view)
+{
+	return view->details->renaming_file != NULL && !view->details->rename_done;
+}
+
+static void
+forget_renaming_file (NemoListView *view)
+{
+	g_clear_pointer (&view->details->renaming_file, nemo_file_unref);
+}
+
+static gboolean
+activate_after_rename_callback (gpointer data)
+{
+	NemoListView *view = data;
+
+	if (rename_in_progress (view)) {
+		return G_SOURCE_CONTINUE;
+	}
+
+	view->details->renaming_file_activate_timeout = 0;
+	activate_selected_items (view);
+
+	return G_SOURCE_REMOVE;
+}
+
 static void
 activate_selected_items (NemoListView *view)
 {
 	GList *file_list;
 
-	file_list = nemo_list_view_get_selection (NEMO_VIEW (view));
-
-
-	if (view->details->renaming_file) {
+	if (rename_in_progress (view)) {
 		/* We're currently renaming a file, wait until the rename is
 		   finished, or the activation uri will be wrong */
 		if (view->details->renaming_file_activate_timeout == 0) {
 			view->details->renaming_file_activate_timeout =
-				g_timeout_add (WAIT_FOR_RENAME_ON_ACTIVATE, (GSourceFunc) activate_selected_items, view);
+				g_timeout_add (WAIT_FOR_RENAME_ON_ACTIVATE, activate_after_rename_callback, view);
 		}
 		return;
 	}
@@ -383,6 +408,7 @@ activate_selected_items (NemoListView *view)
 		view->details->renaming_file_activate_timeout = 0;
 	}
 
+	file_list = nemo_list_view_get_selection (NEMO_VIEW (view));
 	nemo_view_activate_files (NEMO_VIEW (view),
 				      file_list,
 				      0, TRUE);
@@ -1786,6 +1812,7 @@ cell_renderer_edited (GtkCellRendererText *cell,
 
 	/* Only rename if name actually changed */
 	if (strcmp (new_text, view->details->original_name) != 0) {
+		forget_renaming_file (view);
 		view->details->renaming_file = nemo_file_ref (file);
 		view->details->rename_done = FALSE;
 		nemo_rename_file (file, new_text, nemo_list_view_rename_callback, g_object_ref (view));
@@ -3178,6 +3205,8 @@ nemo_list_view_clear (NemoView *view)
 
 	if (list_view->details->model != NULL) {
 		stop_cell_editing (list_view);
+		/* No change event will arrive here for a file that's left behind */
+		forget_renaming_file (list_view);
 		nemo_list_model_clear (list_view->details->model);
 	}
 
@@ -3202,8 +3231,7 @@ nemo_list_view_rename_callback (NemoFile *file,
 			 * We won't get a change event for the rename, so otherwise
 			 * it would stay around forever.
 			 */
-			nemo_file_unref (view->details->renaming_file);
-			view->details->renaming_file = NULL;
+			forget_renaming_file (view);
 		}
 	}
 
@@ -3237,8 +3265,7 @@ nemo_list_view_file_changed (NemoView *view, NemoFile *file, NemoDirectory *dire
 			gtk_tree_path_free (file_path);
 		}
 
-		nemo_file_unref (listview->details->renaming_file);
-		listview->details->renaming_file = NULL;
+		forget_renaming_file (listview);
 	}
 }
 
@@ -3564,6 +3591,12 @@ nemo_list_view_remove_file (NemoView *view, NemoFile *file, NemoDirectory *direc
 	row_reference = NULL;
 	list_view = NEMO_LIST_VIEW (view);
 	tree_model = GTK_TREE_MODEL(list_view->details->model);
+
+	/* The new name can be one we don't show, so the rename may end in a
+	 * removal instead of a change. */
+	if (file == list_view->details->renaming_file) {
+		forget_renaming_file (list_view);
+	}
 
 	if (nemo_list_model_get_tree_iter_from_file (list_view->details->model, file, directory, &iter)) {
 		selection = gtk_tree_view_get_selection (list_view->details->tree_view);
@@ -4171,6 +4204,7 @@ nemo_list_view_dispose (GObject *object)
 
 	if (list_view->details->model) {
 		stop_cell_editing (list_view);
+		forget_renaming_file (list_view);
 		g_object_unref (list_view->details->model);
 		list_view->details->model = NULL;
 	}
