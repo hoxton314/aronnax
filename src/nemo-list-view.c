@@ -1797,6 +1797,12 @@ cell_renderer_editing_canceled (GtkCellRendererText *cell,
 {
     view->details->editable_widget = NULL;
 	nemo_view_set_is_renaming (NEMO_VIEW (view), FALSE);
+
+	/* Or the next click on the row would start editing it */
+	g_object_set (G_OBJECT (view->details->file_name_cell),
+		      "editable", FALSE,
+		      NULL);
+
 	nemo_view_unfreeze_updates (NEMO_VIEW (view));
 }
 
