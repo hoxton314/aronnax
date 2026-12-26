@@ -734,7 +734,7 @@ create_from_template_redo_func (NemoFileUndoInfoCreate *self,
 
 	parent = g_file_get_parent (self->priv->target_file);
 	parent_uri = g_file_get_uri (parent);
-	new_name = g_file_get_parse_name (self->priv->target_file);
+	new_name = g_file_get_basename (self->priv->target_file);
 	nemo_file_operations_new_file_from_template (NULL, NULL,
 							 parent_uri, new_name,
 							 self->priv->template,
@@ -772,7 +772,7 @@ create_empty_redo_func (NemoFileUndoInfoCreate *self,
 
 	parent = g_file_get_parent (self->priv->target_file);
 	parent_uri = g_file_get_uri (parent);
-	new_name = g_file_get_parse_name (self->priv->target_file);
+	new_name = g_file_get_basename (self->priv->target_file);
 	nemo_file_operations_new_file (NULL, NULL, parent_uri,
 					   new_name,
 					   self->priv->template,
@@ -864,7 +864,8 @@ nemo_file_undo_info_create_set_data (NemoFileUndoInfoCreate *self,
 					 gint                        length)
 {
 	self->priv->target_file = g_object_ref (file);
-	self->priv->template = g_strdup (template);
+	/* The contents of a new file, not terminated, or the URI of a template */
+	self->priv->template = length > 0 ? g_memdup (template, length) : g_strdup (template);
 	self->priv->length = length;
 }
 

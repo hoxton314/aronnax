@@ -621,6 +621,46 @@ test_undo_permissions (void)
     g_assert_cmpstr (undone, ==, "600\n640\n750\n600");
 }
 
+static void
+test_undo_redo_create (void)
+{
+    g_autoptr (GFile) dir = file ("dst");
+    g_autoptr (GFile) template = file ("src/template.txt");
+    g_autofree char *uri = g_file_get_uri (dir);
+    g_autofree char *template_uri = g_file_get_uri (template);
+    /* Not terminated, as from a drop */
+    g_autofree char *contents = g_memdup ("dropped", 7);
+
+    start ("echo template > src/template.txt");
+    nemo_file_operations_new_file (NULL, NULL, uri, NULL, NULL, 0, NULL, NULL);
+    run_operations ();
+    undo ();
+    assert_tree ("dst", "");
+    redo ();
+    assert_tree ("dst", "Untitled Document");
+
+    nemo_file_operations_new_file (NULL, NULL, uri, "text", contents, 7, NULL, NULL);
+    run_operations ();
+    undo ();
+    redo ();
+    assert_contents ("dst/text", "dropped");
+
+    nemo_file_operations_new_file_from_template (NULL, NULL, uri, NULL, template_uri, NULL, NULL);
+    run_operations ();
+    undo ();
+    redo ();
+    assert_contents ("dst/template.txt", "template\n");
+
+    /* A redo that ends up with another name is undone under that name */
+    nemo_file_operations_new_folder (NULL, NULL, uri, NULL, NULL);
+    run_operations ();
+    undo ();
+    g_free (sh ("mkdir 'dst/Untitled Folder'; echo x > 'dst/Untitled Folder/x'"));
+    redo ();
+    undo ();
+    assert_contents ("dst/Untitled Folder/x", "x\n");
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -671,6 +711,7 @@ main (int argc, char *argv[])
     g_test_add_func ("/file-operations/undo-redo-move", test_undo_redo_move);
     g_test_add_func ("/file-operations/undo-move-across-filesystems", test_undo_move_across_filesystems);
     g_test_add_func ("/file-operations/move-syncs-before-removing", test_move_syncs_before_removing);
+    g_test_add_func ("/file-operations/undo-redo-create", test_undo_redo_create);
     g_test_add_func ("/file-operations/undo-after-skip", test_undo_after_skip);
     g_test_add_func ("/file-operations/undo-permissions", test_undo_permissions);
     g_test_add_func ("/file-operations/trash-keeps-similar-favorites", test_trash_keeps_similar_favorites);
