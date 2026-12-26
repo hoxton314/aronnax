@@ -106,6 +106,7 @@ struct FileEntry {
 	FileEntry *parent;
 	GSequence *files;
 	GSequenceIter *ptr;
+	gint filter_match;		/* up to date while the filter is active */
 	guint loaded : 1;
     guint expanding : 1;
     guint ok_to_show_thumb : 1;
@@ -738,8 +739,8 @@ nemo_list_model_file_entry_compare_func (gconstpointer a,
 		gboolean filtering = model->details->filter_active;
 
 		if (filtering) {
-			gint match1 = nemo_list_model_get_filter_match (model, file_entry1->file);
-			gint match2 = nemo_list_model_get_filter_match (model, file_entry2->file);
+			gint match1 = file_entry1->filter_match;
+			gint match2 = file_entry2->filter_match;
 
 			if (match1 != match2) {
 				return (match1 < match2) ? -1 : 1;
@@ -1056,6 +1057,9 @@ nemo_list_model_add_file (NemoListModel *model, NemoFile *file,
 	file_entry->parent = NULL;
 	file_entry->subdirectory = NULL;
 	file_entry->files = NULL;
+	if (model->details->filter_active) {
+		file_entry->filter_match = nemo_list_model_get_filter_match (model, file);
+	}
     file_entry->ok_to_show_thumb =
         nemo_file_get_load_deferred_attrs (file) == NEMO_FILE_LOAD_DEFERRED_ATTRS_PRELOAD;
 	files = model->details->files;
@@ -1202,6 +1206,10 @@ nemo_list_model_file_changed (NemoListModel *model, NemoFile *file,
 	ptr = lookup_file (model, file, directory);
 	if (!ptr) {
 		return;
+	}
+
+	if (model->details->filter_active) {
+		((FileEntry *)g_sequence_get (ptr))->filter_match = nemo_list_model_get_filter_match (model, file);
 	}
 
 	pos_before = g_sequence_iter_get_position (ptr);
@@ -1733,6 +1741,22 @@ nemo_list_model_finalize (GObject *object)
 	G_OBJECT_CLASS (nemo_list_model_parent_class)->finalize (object);
 }
 
+static void
+update_filter_match (gpointer data,
+                     gpointer user_data)
+{
+	FileEntry *file_entry = data;
+	NemoListModel *model = user_data;
+
+	if (file_entry->file != NULL) {
+		file_entry->filter_match = nemo_list_model_get_filter_match (model, file_entry->file);
+	}
+
+	if (file_entry->files != NULL) {
+		g_sequence_foreach (file_entry->files, update_filter_match, model);
+	}
+}
+
 void
 nemo_list_model_set_filter_active (NemoListModel *model,
                                    gboolean       active)
@@ -1743,6 +1767,10 @@ nemo_list_model_set_filter_active (NemoListModel *model,
 
 	changed = model->details->filter_active != active;
 	model->details->filter_active = active;
+
+	if (active) {
+		g_sequence_foreach (model->details->files, update_filter_match, model);
+	}
 
 	nemo_list_model_sort (model);
 
