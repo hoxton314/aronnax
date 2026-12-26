@@ -11530,6 +11530,21 @@ nemo_view_get_uri (NemoView *view)
 	return nemo_directory_get_uri (view->details->model);
 }
 
+/* The local path if there is one, or else the URI */
+static char *
+quote_uri_for_command (const char *uri)
+{
+	char *path, *quoted, *escaped;
+
+	path = g_filename_from_uri (uri, NULL, NULL);
+	quoted = g_shell_quote (path != NULL ? path : uri);
+	escaped = escape_percents (quoted);
+	g_free (path);
+	g_free (quoted);
+
+	return escaped;
+}
+
 void
 nemo_view_move_copy_items (NemoView *view,
 			       const GList *item_uris,
@@ -11560,7 +11575,8 @@ nemo_view_move_copy_items (NemoView *view,
 		   nemo_is_file_roller_installed () &&
 		   target_file != NULL &&
 		   nemo_file_is_archive (target_file)) {
-		char *command, *quoted_uri, *unescaped, *tmp;
+		char *quoted;
+		GString *command;
 		const GList *l;
 		GdkScreen  *screen;
 
@@ -11568,24 +11584,16 @@ nemo_view_move_copy_items (NemoView *view,
 
 		nemo_file_unref (target_file);
 
-        unescaped = g_uri_unescape_string (target_uri, "");
-		quoted_uri = g_shell_quote (unescaped);
-
-		command = g_strconcat ("file-roller -a ", quoted_uri, NULL);
-
-        g_clear_pointer (&quoted_uri, g_free);
-        g_clear_pointer (&unescaped, g_free);
+		command = g_string_new ("file-roller -a ");
+		quoted = quote_uri_for_command (target_uri);
+		g_string_append (command, quoted);
+		g_free (quoted);
 
 		for (l = item_uris; l != NULL; l = l->next) {
-            unescaped = g_uri_unescape_string ((char *) l->data, "");
-            quoted_uri = g_shell_quote (unescaped);
-
-			tmp = g_strconcat (command, " ", quoted_uri, NULL);
-			g_free (command);
-			command = tmp;
-
-            g_clear_pointer (&quoted_uri, g_free);
-            g_clear_pointer (&unescaped, g_free);
+			quoted = quote_uri_for_command (l->data);
+			g_string_append_c (command, ' ');
+			g_string_append (command, quoted);
+			g_free (quoted);
 		}
 
 		screen = gtk_widget_get_screen (GTK_WIDGET (view));
@@ -11593,8 +11601,8 @@ nemo_view_move_copy_items (NemoView *view,
 			screen = gdk_screen_get_default ();
 		}
 
-		nemo_launch_application_from_command (screen, command, FALSE, NULL);
-		g_free (command);
+		nemo_launch_application_from_command (screen, command->str, FALSE, NULL);
+		g_string_free (command, TRUE);
 
 		return;
 	}
