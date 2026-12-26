@@ -2018,6 +2018,8 @@ icon_rename_started_cb (NemoIconContainer *container,
 	NemoView *directory_view;
 
 	directory_view = NEMO_VIEW (callback_data);
+	/* Not set yet if it was started by clicking the name again */
+	nemo_view_set_is_renaming (directory_view, TRUE);
 	nemo_clipboard_set_up_editable
 		(GTK_EDITABLE (widget),
 		 nemo_view_get_ui_manager (directory_view),
