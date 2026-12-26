@@ -1140,6 +1140,7 @@ typedef struct {
     AronnaxPicker *picker;
     GFile *location;
     gboolean from_home;    /* already fell back to the home folder */
+    gboolean timed_out;    /* the window was opened without waiting */
     GCancellable *cancellable;
     guint timeout_id;
 } StartCheck;
@@ -1164,7 +1165,15 @@ start_check_timed_out (gpointer data)
     StartCheck *check = data;
 
     check->timeout_id = 0;
+    check->timed_out = TRUE;
+
+    /* This doesn't interrupt a query stuck on a dead mount, so don't wait for
+     * its answer: let the window show that it is loading. */
     g_cancellable_cancel (check->cancellable);
+
+    if (check->picker->window != NULL) {
+        open_window_at (check->picker, check->location);
+    }
 
     return G_SOURCE_REMOVE;
 }
@@ -1174,19 +1183,15 @@ start_checked (GObject *source, GAsyncResult *result, gpointer data)
 {
     StartCheck *check = data;
     AronnaxPicker *picker = check->picker;
-    g_autoptr(GError) error = NULL;
-    g_autoptr(GFileInfo) info = g_file_query_info_finish (G_FILE (source), result, &error);
+    g_autoptr(GFileInfo) info = g_file_query_info_finish (G_FILE (source), result, NULL);
 
     g_clear_handle_id (&check->timeout_id, g_source_remove);
 
-    if (picker->window != NULL) {
-        if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-            /* A slow disk or share: let the window show that it is loading. */
-            open_window_at (picker, check->location);
-        } else if (info != NULL &&
-                   g_file_info_get_file_type (info) == G_FILE_TYPE_DIRECTORY &&
-                   g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_READ) &&
-                   g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_EXECUTE)) {
+    if (picker->window != NULL && !check->timed_out) {
+        if (info != NULL &&
+            g_file_info_get_file_type (info) == G_FILE_TYPE_DIRECTORY &&
+            g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_READ) &&
+            g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_EXECUTE)) {
             open_window_at (picker, check->location);
         } else {
             g_autoptr(GFile) parent = g_file_get_parent (check->location);
