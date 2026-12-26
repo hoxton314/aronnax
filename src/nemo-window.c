@@ -2928,7 +2928,8 @@ nemo_window_split_view_on (NemoWindow *window)
 	old_active_slot = nemo_window_get_active_slot (window);
 	slot = create_extra_pane (window);
 
-    location = window->details->secondary_pane_last_location;
+    /* Takes over the reference, as opening the location forgets it anyway */
+    location = g_steal_pointer (&window->details->secondary_pane_last_location);
 
 	if (location == NULL && old_active_slot != NULL) {
 		location = nemo_window_slot_get_location (old_active_slot);
