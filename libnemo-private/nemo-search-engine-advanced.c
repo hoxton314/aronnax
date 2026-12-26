@@ -337,7 +337,7 @@ nemo_search_engine_advanced_create_filename_regex (NemoQuery  *query,
     }
 
     text = nemo_query_get_file_pattern (query);
-    normalized = g_utf8_normalize (text, -1, G_NORMALIZE_NFD);
+    normalized = g_utf8_normalize (text, -1, G_NORMALIZE_NFC);
 
     flags = G_REGEX_OPTIMIZE;
 
@@ -448,7 +448,7 @@ search_thread_data_new (NemoSearchEngineAdvanced *engine,
         gchar **words;
 
         text = nemo_query_get_file_pattern (query);
-        normalized = g_utf8_normalize (text, -1, G_NORMALIZE_NFD);
+        normalized = g_utf8_normalize (text, -1, G_NORMALIZE_NFC);
 
         if (!data->file_case_sensitive) {
             cased = g_utf8_strdown (normalized, -1);
@@ -1025,7 +1025,7 @@ visit_directory (GFile *dir, SearchThreadData *data)
 			goto next;
 		}
 
-		normalized = g_utf8_normalize (display_name, -1, G_NORMALIZE_NFD);
+		normalized = g_utf8_normalize (display_name, -1, G_NORMALIZE_NFC);
 
         if (data->file_use_regex) {
             hit = g_regex_match (data->filename_re, normalized, 0, NULL);
