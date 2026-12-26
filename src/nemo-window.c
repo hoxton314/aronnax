@@ -919,10 +919,6 @@ nemo_window_finalize (GObject *object)
 		window->details->sidebar_width_handler_id = 0;
 	}
 
-    g_signal_handlers_disconnect_by_func (nemo_preferences,
-                                          nemo_window_sync_thumbnail_action,
-                                          window);
-
     clear_menu_hide_delay (window);
 
 	nemo_window_finalize_menus (window);
@@ -2283,14 +2279,14 @@ nemo_window_init (NemoWindow *window)
 	/* Set initial window title */
 	gtk_window_set_title (GTK_WINDOW (window), _("Nemo"));
 
-    g_signal_connect_swapped (nemo_preferences,
-				  "changed::" NEMO_PREFERENCES_SHOW_IMAGE_FILE_THUMBNAILS,
-				  G_CALLBACK(nemo_window_sync_thumbnail_action),
-				  window);
-    g_signal_connect_swapped (nemo_preferences,
-				  "changed::" NEMO_PREFERENCES_INHERIT_SHOW_THUMBNAILS,
-				  G_CALLBACK(nemo_window_sync_thumbnail_action),
-				  window);
+    g_signal_connect_object (nemo_preferences,
+				 "changed::" NEMO_PREFERENCES_SHOW_IMAGE_FILE_THUMBNAILS,
+				 G_CALLBACK(nemo_window_sync_thumbnail_action),
+				 window, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nemo_preferences,
+				 "changed::" NEMO_PREFERENCES_INHERIT_SHOW_THUMBNAILS,
+				 G_CALLBACK(nemo_window_sync_thumbnail_action),
+				 window, G_CONNECT_SWAPPED);
 }
 
 static NemoIconInfo *
