@@ -5089,7 +5089,8 @@ copy_move_file (CopyMoveJob *copy_job,
         GFile *parent = g_file_get_parent (src);
 
         if (parent != NULL) {
-            if (g_file_equal (copy_job->desktop_location, parent)) {
+            if (copy_job->desktop_location != NULL &&
+                g_file_equal (copy_job->desktop_location, parent)) {
                 source_is_desktop = TRUE;
             }
             g_object_unref (parent);
@@ -5110,7 +5111,8 @@ copy_move_file (CopyMoveJob *copy_job,
 		 * picked a new name during move_file_prepare. Reuse that exact
 		 * destination so the conflict dialog is not shown a second time. */
 		dest = g_object_ref (precomputed_dest);
-	} else if (copy_job->target_name != NULL) {
+	} else if (copy_job->target_name != NULL && debuting_files != NULL) {
+		/* Not for the contents of a folder */
 		dest = get_target_file_with_custom_name (src, dest_dir, *dest_fs_type, same_fs,
 							 copy_job->target_name);
 	} else {

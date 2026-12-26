@@ -702,6 +702,38 @@ test_fat_names (void)
     }
 }
 
+static void
+test_copy_file_with_name (void)
+{
+    g_autoptr (GFile) source = file ("src/foo");
+    g_autoptr (GFile) dest = file ("dst");
+
+    start ("mkdir src/foo; echo a > src/foo/a; echo b > src/foo/b");
+    nemo_file_operations_copy_file (source, dest, NULL, "renamed", NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (n_conflicts, ==, 0);
+    assert_tree ("dst", "renamed renamed/a renamed/b");
+}
+
+static void
+test_progress_is_complete (void)
+{
+    const char *setups[] = { "echo a > src/a", "echo a > src/a; chmod 0 src/a" };
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        NemoProgressInfo *info;
+
+        start (setups[i]);
+        nemo_file_operations_copy (files ("src/a", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        info = g_object_ref (nemo_progress_info_manager_get_all_infos (NEMO_PROGRESS_INFO_MANAGER (progress_manager))->data);
+        run_operations ();
+        g_assert_cmpint (n_errors, ==, i);
+        g_assert_cmpint (nemo_progress_info_get_is_complete (info), ==, i == 0);
+        g_object_unref (info);
+    }
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -756,6 +788,8 @@ main (int argc, char *argv[])
     g_test_add_func ("/file-operations/undo-redo-create", test_undo_redo_create);
     g_test_add_func ("/file-operations/undo-after-skip", test_undo_after_skip);
     g_test_add_func ("/file-operations/undo-permissions", test_undo_permissions);
+    g_test_add_func ("/file-operations/copy-file-with-name", test_copy_file_with_name);
+    g_test_add_func ("/file-operations/progress-is-complete", test_progress_is_complete);
     g_test_add_func ("/file-operations/fat-names", test_fat_names);
     g_test_add_func ("/file-operations/trash-keeps-similar-favorites", test_trash_keeps_similar_favorites);
 
