@@ -693,6 +693,11 @@ nemo_main_application_show_items (NemoApplication *application,
 				}
 			}
 
+			/* On Wayland this is the token that allows us to take the focus */
+			if (startup_id != NULL && startup_id[0] != '\0') {
+				gtk_window_set_startup_id (GTK_WINDOW (window), startup_id);
+			}
+
 			present_window (window);
 		} else {
 			NemoWindow *window;
