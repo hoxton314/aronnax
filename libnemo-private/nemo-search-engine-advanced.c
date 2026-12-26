@@ -1386,7 +1386,11 @@ visit_directory (GFile *dir, SearchThreadData *data)
          * Entering 'ccc':
          * - recursive filename search for 'aaa' finds 'aaachild' (a skip entry is ignored if we're in that directory or one of its descendants.)
          */
-        skip_child = should_skip_child (data, info, child, is_dir);
+        skip_child = FALSE;
+        if ((is_dir && data->recurse) ||
+            (hit && data->content_re && data->location_supports_content_search)) {
+            skip_child = should_skip_child (data, info, child, is_dir);
+        }
 
         if (hit) {
             const gchar *content_type;
