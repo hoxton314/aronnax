@@ -19,11 +19,14 @@ static gboolean test_send_to_mainloop (GIOSchedulerJob *job,
                                        GDestroyNotify   notify);
 
 static int test_syncfs (int fd);
+static int test_fsync (int fd);
 
 #define g_io_scheduler_job_send_to_mainloop test_send_to_mainloop
 #define syncfs test_syncfs
+#define fsync test_fsync
 #include "../libnemo-private/nemo-file-operations.c"
 #undef syncfs
+#undef fsync
 #undef g_io_scheduler_job_send_to_mainloop
 
 #include <libnemo-private/nemo-progress-info-manager.h>
@@ -37,6 +40,10 @@ static const char *conflict_name;
 static const char *error_answer;
 static gboolean replace_after_rename;
 static int n_conflicts;
+/* Shell commands run by a program that uses the files at the same time */
+static const char *during_sync;
+static const char *during_dialog;
+static char *sh (const char *command);
 static int n_errors;
 
 static gboolean
@@ -49,6 +56,9 @@ test_send_to_mainloop (GIOSchedulerJob *job,
         ConflictDialogData *data = user_data;
 
         g_assert_cmpint (++n_conflicts, <, 20);
+        if (during_dialog != NULL) {
+            g_free (sh (during_dialog));
+        }
         data->resp_data->id = conflict_answer;
         data->resp_data->new_name = g_strdup (conflict_name);
         /* A refused name is asked for again */
@@ -87,11 +97,23 @@ test_syncfs (int fd)
     g_autoptr (GDir) unsynced = g_dir_open (dir, 0, NULL);
 
     n_syncs++;
+    if (during_sync != NULL) {
+        g_free (sh (during_sync));
+    }
     while (g_dir_read_name (unsynced) != NULL) {
         n_unsynced++;
     }
     errno = sync_errno;
     return sync_errno == 0 ? syncfs (fd) : -1;
+}
+
+static int fsync_errno;
+
+static int
+test_fsync (int fd)
+{
+    errno = fsync_errno;
+    return fsync_errno == 0 ? fsync (fd) : -1;
 }
 
 static gboolean
@@ -223,7 +245,8 @@ start (const char *setup)
     replace_after_rename = FALSE;
     error_answer = SKIP;
     n_conflicts = n_errors = 0;
-    sync_errno = n_syncs = n_unsynced = 0;
+    sync_errno = n_syncs = n_unsynced = fsync_errno = 0;
+    during_sync = during_dialog = NULL;
     nemo_file_undo_manager_set_action (NULL);
 }
 
@@ -261,6 +284,51 @@ test_rename_to_path (void)
         assert_tree ("dst", "f sub");
         assert_tree ("src", "f");
     }
+}
+
+static void
+test_move_over_itself (void)
+{
+    int i;
+
+    /* The same folder in two places, as with a bind mount */
+    for (i = 0; i < 2; i++) {
+        start ("rmdir dst; ln -s src dst; mkdir src/D; echo x > src/D/x; echo precious > src/f");
+        (i == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/f", "src/D", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
+        run_operations ();
+        g_assert_cmpint (n_conflicts, ==, 0);
+        g_assert_cmpint (n_errors, ==, 2);
+        assert_tree ("src", "D D/x f");
+        assert_contents ("src/f", "precious\n");
+    }
+
+    /* Another name of the same file can be replaced */
+    start ("echo 1 > src/f; ln src/f dst/f; ln src/f src/g; echo 2 > dst/other");
+    nemo_file_operations_copy (files ("src/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (n_conflicts, ==, 1);
+    g_assert_cmpint (n_errors, ==, 0);
+    assert_contents ("dst/f", "1\n");
+    assert_contents ("src/f", "1\n");
+}
+
+/* Only run by hand, in a mount namespace: unshare -rm test-nemo-file-operations */
+static void
+test_move_over_itself_mounted (void)
+{
+    g_autofree char *mounted = NULL;
+
+    start ("echo precious > src/f; mount --bind src dst");
+    mounted = sh ("ls dst");
+    if (g_strcmp0 (mounted, "f") != 0) {
+        g_test_skip ("Can't mount");
+        return;
+    }
+    nemo_file_operations_move (files ("src/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
+    run_operations ();
+    g_free (sh ("umount dst"));
+    assert_contents ("src/f", "precious\n");
+    g_assert_cmpint (n_errors, ==, 1);
 }
 
 static void
@@ -369,6 +437,18 @@ test_replace_file (void)
     assert_contents ("ro/c", "old\n");
     state = sh ("stat -c %a-%y dst/a | cut -c1-14; chmod 755 ro");
     g_assert_cmpstr (state, ==, "640-2001-02-03");
+}
+
+static void
+test_replace_with_failing_fsync (void)
+{
+    start ("echo new > src/f; echo precious > dst/f");
+    fsync_errno = ENOSPC;
+    nemo_file_operations_copy (files ("src/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (n_errors, ==, 1);
+    assert_tree ("dst", "f");
+    assert_contents ("dst/f", "precious\n");
 }
 
 static void
@@ -580,6 +660,24 @@ test_move_syncs_before_removing (void)
     assert_tree ("src", "6 foo foo/1");
     g_assert_cmpint (nemo_file_undo_manager_get_state (), ==, NEMO_FILE_UNDO_MANAGER_STATE_NONE);
 
+    /* A folder that can't be opened to sync its filesystem */
+    start ("echo 7 > src/7; ln -s nowhere src/8");
+    cleanup = g_strdup_printf ("mkdir '%s/wo'; chmod 300 '%s/wo'", other, other);
+    g_free (sh (cleanup));
+    g_clear_pointer (&cleanup, g_free);
+    cleanup = g_build_filename (other, "wo", NULL);
+    fsync_errno = EIO;
+    nemo_file_operations_move (files ("src/7", NULL), NULL, folder (cleanup), NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (n_errors, ==, 1);
+    assert_tree ("src", "7 8@");
+    fsync_errno = 0;
+    nemo_file_operations_move (files ("src/7", "src/8", NULL), NULL, folder (cleanup), NULL, NULL, NULL);
+    run_operations ();
+    assert_tree ("src", "");
+    g_assert_cmpint (n_syncs, ==, 0);
+    g_clear_pointer (&cleanup, g_free);
+
     /* Sources that can't be removed */
     start ("mkdir -p src/ro/sub; echo 1 > src/ro/sub/r; echo 2 > src/ro/s; chmod 555 src/ro/sub");
     nemo_file_operations_move (files ("src/ro", NULL), NULL, folder (other), NULL, NULL, NULL);
@@ -589,6 +687,47 @@ test_move_syncs_before_removing (void)
 
     cleanup = g_strdup_printf ("chmod -R u+rwx '%s'; rm -rf '%s'", other, other);
     g_free (sh (cleanup));
+}
+
+static void
+test_move_keeps_changed_sources (void)
+{
+    g_autofree char *other = other_filesystem ();
+    g_autofree char *command = NULL;
+    g_autofree char *kept = NULL;
+
+    if (other == NULL) {
+        g_test_skip ("No second filesystem");
+        return;
+    }
+
+    /* Changed or replaced, also with the same size, before they are removed */
+    start ("mkdir -p src/D/sub; for i in 1 2 3 4; do echo orig > src/D/sub/$i; done; echo x > src/D/x");
+    during_sync = "echo more >> src/D/sub/1; echo ORIG > src/D/sub/2; cp -p src/D/sub/3 src/n; mv src/n src/D/sub/3";
+    nemo_file_operations_move (files ("src/D", NULL), NULL, folder (other), NULL, NULL, NULL);
+    run_operations ();
+    assert_tree ("src", "D D/sub D/sub/1 D/sub/2 D/sub/3");
+    assert_contents ("src/D/sub/1", "orig\nmore\n");
+    assert_contents ("src/D/sub/2", "ORIG\n");
+    /* One for each, none for the folders */
+    g_assert_cmpint (n_errors, ==, 3);
+
+    /* What was copied before a dialog doesn't wait for the answer */
+    command = g_strdup_printf ("rm -rf '%s/D'; mkdir -p '%s/D' src/D; for i in 1 2 3 4 5 6; do echo $i > src/D/$i; "
+                               "echo old > '%s/D/'$i; done; echo n > src/n; echo old > '%s/n'", other, other, other, other);
+    start (command);
+    during_dialog = "ls src/D | wc -l >> left";
+    nemo_file_operations_move (files ("src/D", "src/n", NULL), NULL, folder (other), NULL, NULL, NULL);
+    run_operations ();
+    /* The merge, then each of the files with one less */
+    kept = sh ("grep -v 6 left | tr '\\n' ' '");
+    g_assert_cmpstr (kept, ==, "5 4 3 2 1");
+    assert_tree ("src", "");
+    g_assert_cmpint (n_errors, ==, 0);
+
+    g_free (command);
+    command = g_strdup_printf ("rm -rf '%s'", other);
+    g_free (sh (command));
 }
 
 static void
@@ -805,10 +944,15 @@ main (int argc, char *argv[])
 
     g_test_add_func ("/file-operations/replace-folder-keeps-link-target", test_replace_folder_keeps_link_target);
     g_test_add_func ("/file-operations/rename-to-path", test_rename_to_path);
+    g_test_add_func ("/file-operations/move-over-itself", test_move_over_itself);
+    if (geteuid () == 0) {
+        g_test_add_func ("/file-operations/move-over-itself-mounted", test_move_over_itself_mounted);
+    }
     g_test_add_func ("/file-operations/replace-parent-of-source", test_replace_parent_of_source);
     g_test_add_func ("/file-operations/merge-into-linked-folder", test_merge_into_linked_folder);
     g_test_add_func ("/file-operations/failed-copy", test_failed_copy);
     g_test_add_func ("/file-operations/replace-file", test_replace_file);
+    g_test_add_func ("/file-operations/replace-with-failing-fsync", test_replace_with_failing_fsync);
     g_test_add_func ("/file-operations/cancelled-copy", test_cancelled_copy);
     g_test_add_func ("/file-operations/undo-redo-copy", test_undo_redo_copy);
     g_test_add_func ("/file-operations/undo-redo-duplicate", test_undo_redo_duplicate);
@@ -817,6 +961,7 @@ main (int argc, char *argv[])
     g_test_add_func ("/file-operations/undo-move-across-filesystems", test_undo_move_across_filesystems);
     g_test_add_func ("/file-operations/move-syncs-before-removing", test_move_syncs_before_removing);
     g_test_add_func ("/file-operations/undo-redo-create", test_undo_redo_create);
+    g_test_add_func ("/file-operations/move-keeps-changed-sources", test_move_keeps_changed_sources);
     g_test_add_func ("/file-operations/undo-after-skip", test_undo_after_skip);
     g_test_add_func ("/file-operations/undo-permissions", test_undo_permissions);
     g_test_add_func ("/file-operations/copy-file-with-name", test_copy_file_with_name);
