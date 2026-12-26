@@ -3186,15 +3186,9 @@ compare_by_type (NemoFile *file_1, NemoFile *file_2, gboolean detailed)
 {
 	gboolean is_directory_1;
 	gboolean is_directory_2;
-	char *type_string_1;
-	char *type_string_2;
-	int result;
+	GQuark attribute;
 
-	/* Directories go first. Then, if mime types are identical,
-	 * don't bother getting strings (for speed). This assumes
-	 * that the string is dependent entirely on the mime type,
-	 * which is true now but might not be later.
-	 */
+	/* Directories go first. */
 	is_directory_1 = nemo_file_is_directory (file_1);
 	is_directory_2 = nemo_file_is_directory (file_2);
 
@@ -3210,74 +3204,18 @@ compare_by_type (NemoFile *file_1, NemoFile *file_2, gboolean detailed)
 		return +1;
 	}
 
-    if (detailed) {
-        type_string_1 = nemo_file_get_detailed_type_as_string (file_1);
-        type_string_2 = nemo_file_get_detailed_type_as_string (file_2);
-    } else {
-        type_string_1 = nemo_file_get_type_as_string (file_1);
-        type_string_2 = nemo_file_get_type_as_string (file_2);
-    }
+	attribute = detailed ? attribute_detailed_type_q : attribute_type_q;
 
-	if (type_string_1 == NULL || type_string_2 == NULL) {
-		if (type_string_1 != NULL) {
-			return -1;
-		}
-
-		if (type_string_2 != NULL) {
-			return 1;
-		}
-
-		return 0;
-	}
-
-	result = g_utf8_collate (type_string_1, type_string_2);
-
-	g_free (type_string_1);
-	g_free (type_string_2);
-
-	return result;
+	return strcmp (nemo_file_peek_sort_collation_key (file_1, attribute),
+		       nemo_file_peek_sort_collation_key (file_2, attribute));
 }
 
 static int
 compare_by_extension (NemoFile *file_1, NemoFile *file_2)
 {
-    const char *name_1, *name_2;
-    char *ext_1, *ext_2;
-    char *ext_1_folded, *ext_2_folded;
-    int result;
-
-    name_1 = nemo_file_peek_display_name (file_1);
-    name_2 = nemo_file_peek_display_name (file_2);
-
-    ext_1 = eel_filename_get_extension_offset (name_1);
-    ext_2 = eel_filename_get_extension_offset (name_2);
-
-    if (ext_1 == NULL && ext_2 == NULL) {
-        return 0;
-    }
-
-    if (ext_1 == NULL) {
-        return -1;
-    }
-
-    if (ext_2 == NULL) {
-        return 1;
-    }
-
-    /* Skip the dot */
-    ext_1++;
-    ext_2++;
-
-    /* Case-insensitive comparison */
-    ext_1_folded = g_utf8_casefold (ext_1, -1);
-    ext_2_folded = g_utf8_casefold (ext_2, -1);
-
-    result = g_utf8_collate (ext_1_folded, ext_2_folded);
-
-    g_free (ext_1_folded);
-    g_free (ext_2_folded);
-
-    return result;
+    /* Files without an extension go first, their key is empty. */
+    return strcmp (nemo_file_peek_sort_collation_key (file_1, attribute_extension_q),
+                   nemo_file_peek_sort_collation_key (file_2, attribute_extension_q));
 }
 
 static int
@@ -4143,6 +4081,13 @@ nemo_file_peek_sort_collation_key (NemoFile *file, GQuark attribute)
 		/* Columns can supply arbitrary bytes, and keys are only
 		 * comparable to other keys, so every value has to produce one. */
 		valid = g_utf8_make_valid (value != NULL ? value : "", -1);
+
+		if (attribute == attribute_extension_q) {
+			char *folded = g_utf8_casefold (valid, -1);
+
+			g_free (valid);
+			valid = folded;
+		}
 
 		g_free (file->details->sort_collation_key);
 		file->details->sort_collation_key = g_utf8_collate_key_for_filename (valid, -1);
