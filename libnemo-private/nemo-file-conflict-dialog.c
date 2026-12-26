@@ -132,8 +132,12 @@ file_list_ready_cb (GList *files,
 	g_autofree gchar *dest_name = nemo_file_get_display_name (dest);
 	g_autofree gchar *dest_dir_name = nemo_file_get_display_name (dest_dir);
 
-	source_is_dir = nemo_file_is_directory (src);
-	dest_is_dir = nemo_file_is_directory (dest);
+	/* A link is copied as a link, so it replaces a folder instead of merging
+	 * into it. A folder does merge into the target of a link, anything else
+	 * just replaces the link. */
+	source_is_dir = nemo_file_is_directory (src) && !nemo_file_is_symbolic_link (src);
+	dest_is_dir = nemo_file_is_directory (dest) &&
+		(source_is_dir || !nemo_file_is_symbolic_link (dest));
 
 	type = nemo_file_get_mime_type (dest);
 	should_show_type = !nemo_file_is_mime_type (src, type);
@@ -385,6 +389,19 @@ set_source_and_destination (GtkWidget *w,
 	build_dialog_appearance (dialog);
 }
 
+/* The name is for the destination folder, not a path */
+static void
+update_rename_sensitivity (NemoFileConflictDialog *dialog)
+{
+	NemoFileConflictDialogDetails *details = dialog->details;
+	const char *name = gtk_entry_get_text (GTK_ENTRY (details->entry));
+
+	gtk_widget_set_sensitive (details->rename_button,
+				  !gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (details->checkbox)) &&
+				  strchr (name, '/') == NULL &&
+				  strcmp (name, ".") != 0 && strcmp (name, "..") != 0);
+}
+
 static void
 entry_text_changed_cb (GtkEditable *entry,
 		       NemoFileConflictDialog *dialog)
@@ -392,6 +409,8 @@ entry_text_changed_cb (GtkEditable *entry,
 	NemoFileConflictDialogDetails *details;
 
 	details = dialog->details;
+
+	update_rename_sensitivity (dialog);
 
 	/* The rename button is visible only if there's text
 	 * in the entry.
@@ -448,8 +467,7 @@ checkbox_toggled_cb (GtkToggleButton *t,
 
 	gtk_widget_set_sensitive (details->expander,
 				  !gtk_toggle_button_get_active (t));
-	gtk_widget_set_sensitive (details->rename_button,
-				  !gtk_toggle_button_get_active (t));
+	update_rename_sensitivity (dialog);
 
 	if  (!gtk_toggle_button_get_active (t) &&
 	     g_strcmp0 (gtk_entry_get_text (GTK_ENTRY (details->entry)),

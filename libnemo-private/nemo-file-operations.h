@@ -131,6 +131,22 @@ void nemo_file_operations_move      (GList                *files,
 					 GtkWindow            *parent_window,
 					 NemoCopyCallback  done_callback,
 					 gpointer              done_callback_data);
+typedef struct {
+	GFile *location;
+	guint32 mode;
+	gboolean created;
+} NemoFileOperationsDir;
+
+void nemo_file_operations_dir_free (gpointer dir);
+
+/* Moves each file to the location at the same position in targets. The dirs,
+ * a list of NemoFileOperationsDir, are created first. Used to undo a move. */
+void nemo_file_operations_move_to_targets (GList            *files,
+					   GList            *targets,
+					   GList            *dirs,
+					   GtkWindow        *parent_window,
+					   NemoCopyCallback  done_callback,
+					   gpointer          done_callback_data);
 void nemo_file_operations_duplicate (GList                *files,
 					 GArray               *relative_item_points,
 					 GtkWindow            *parent_window,

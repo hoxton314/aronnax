@@ -63,6 +63,9 @@ void          nemo_progress_info_cancel          (NemoProgressInfo *info);
 gboolean      nemo_progress_info_get_is_started  (NemoProgressInfo *info);
 gboolean      nemo_progress_info_get_is_finished (NemoProgressInfo *info);
 gboolean      nemo_progress_info_get_is_paused   (NemoProgressInfo *info);
+/* Whether everything was done, without errors or being cancelled */
+gboolean      nemo_progress_info_get_is_complete (NemoProgressInfo *info);
+void          nemo_progress_info_set_incomplete  (NemoProgressInfo *info);
 
 void          nemo_progress_info_queue           (NemoProgressInfo *info);
 void          nemo_progress_info_start           (NemoProgressInfo *info);

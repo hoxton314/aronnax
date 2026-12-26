@@ -40,6 +40,7 @@
 #include <glib/gi18n.h>
 #include <glib/gstdio.h>
 #include <gio/gio.h>
+#include <gio/gunixfdlist.h>
 #include <gio/gunixmounts.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -1095,13 +1096,152 @@ get_dbus_connection (void)
 	return conn;
 }
 
+#define LOGIND_NAME "org.freedesktop.login1"
+#define LOGIND_PATH "/org/freedesktop/login1"
+#define LOGIND_INTERFACE "org.freedesktop.login1.Manager"
+
+typedef struct {
+	char *message;
+	guint cookie;		/* from the session manager, or 0 */
+	int fd;			/* from logind, or -1 */
+	gboolean pending;	/* waiting for a reply */
+	gboolean released;
+} Inhibitor;
+
+static void
+inhibitor_release (Inhibitor *inhibitor)
+{
+	inhibitor->released = TRUE;
+
+	if (inhibitor->pending) {
+		/* Done when the reply arrives */
+		return;
+	}
+
+	if (inhibitor->cookie != 0) {
+		g_dbus_connection_call (get_dbus_connection (),
+					GSM_NAME,
+					GSM_PATH,
+					GSM_INTERFACE,
+					"Uninhibit",
+					g_variant_new ("(u)", inhibitor->cookie),
+					NULL,
+					G_DBUS_CALL_FLAGS_NO_AUTO_START,
+					-1,
+					NULL, NULL, NULL);
+	}
+	if (inhibitor->fd >= 0) {
+		close (inhibitor->fd);
+	}
+
+	g_free (inhibitor->message);
+	g_free (inhibitor);
+}
+
+static void
+inhibitor_ready (Inhibitor *inhibitor)
+{
+	inhibitor->pending = FALSE;
+	if (inhibitor->released) {
+		inhibitor_release (inhibitor);
+	}
+}
+
+static void
+logind_inhibit_cb (GObject *source,
+		   GAsyncResult *res,
+		   gpointer user_data)
+{
+	Inhibitor *inhibitor = user_data;
+	GUnixFDList *fds = NULL;
+	GVariant *result;
+	GError *error = NULL;
+	gint32 index;
+
+	result = g_dbus_connection_call_with_unix_fd_list_finish (G_DBUS_CONNECTION (source), &fds, res, &error);
+	if (result != NULL) {
+		g_variant_get (result, "(h)", &index);
+		if (fds != NULL) {
+			inhibitor->fd = g_unix_fd_list_get (fds, index, &error);
+		}
+		g_variant_unref (result);
+	}
+	g_clear_object (&fds);
+
+	if (error != NULL) {
+		g_warning ("Could not inhibit power management: %s", error->message);
+		g_error_free (error);
+	}
+
+	inhibitor_ready (inhibitor);
+}
+
+static void
+system_bus_cb (GObject *source,
+	       GAsyncResult *res,
+	       gpointer user_data)
+{
+	Inhibitor *inhibitor = user_data;
+	GDBusConnection *connection;
+	GError *error = NULL;
+
+	connection = g_bus_get_finish (res, &error);
+	if (connection == NULL) {
+		g_warning ("Could not inhibit power management: %s", error->message);
+		g_error_free (error);
+		inhibitor_ready (inhibitor);
+		return;
+	}
+
+	/* The lock lasts until the returned file descriptor is closed */
+	g_dbus_connection_call_with_unix_fd_list (connection,
+						  LOGIND_NAME,
+						  LOGIND_PATH,
+						  LOGIND_INTERFACE,
+						  "Inhibit",
+						  g_variant_new ("(ssss)",
+								 "sleep",
+								 g_get_application_name (),
+								 inhibitor->message,
+								 "block"),
+						  G_VARIANT_TYPE ("(h)"),
+						  G_DBUS_CALL_FLAGS_NONE,
+						  -1, NULL, NULL,
+						  logind_inhibit_cb, inhibitor);
+	g_object_unref (connection);
+}
+
+static void
+session_inhibit_cb (GObject *source,
+		    GAsyncResult *res,
+		    gpointer user_data)
+{
+	Inhibitor *inhibitor = user_data;
+	GVariant *result;
+
+	result = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), res, NULL);
+	if (result != NULL) {
+		g_variant_get (result, "(u)", &inhibitor->cookie);
+		g_variant_unref (result);
+		inhibitor_ready (inhibitor);
+	} else if (inhibitor->released) {
+		inhibitor_ready (inhibitor);
+	} else {
+		/* Only GNOME and its relatives have this session manager */
+		g_bus_get (G_BUS_TYPE_SYSTEM, NULL, system_bus_cb, inhibitor);
+	}
+}
+
+static GHashTable *inhibitors = NULL;
+
 /**
  * nemo_inhibit_power_manager:
  * @message: a human readable message for the reason why power management
  *       is being suspended.
  *
  * Inhibits the power manager from logging out or suspending the machine
- * (e.g. whenever Nemo is doing file operations).
+ * (e.g. whenever Nemo is doing file operations). Without a GNOME session
+ * manager, asks logind to not suspend.
  *
  * Returns: an integer cookie, which must be passed to
  *    nemo_uninhibit_power_manager() to resume
@@ -1110,45 +1250,45 @@ get_dbus_connection (void)
 int
 nemo_inhibit_power_manager (const char *message)
 {
+	static int last_cookie = 0;
 	GDBusConnection *connection;
-	GVariant *result;
-	GError *error = NULL;
-	guint cookie = 0;
+	Inhibitor *inhibitor;
 
 	g_return_val_if_fail (message != NULL, -1);
 
-        connection = get_dbus_connection ();
+	inhibitor = g_new0 (Inhibitor, 1);
+	inhibitor->message = g_strdup (message);
+	inhibitor->fd = -1;
+	inhibitor->pending = TRUE;
 
-        if (connection == NULL) {
-                return -1;
-        }
-
-	result = g_dbus_connection_call_sync (connection,
-					      GSM_NAME,
-					      GSM_PATH,
-					      GSM_INTERFACE,
-					      "Inhibit",
-					      g_variant_new ("(susu)",
-							     "nemo",
-							     (guint) 0,
-							     message,
-							     (guint) (INHIBIT_LOGOUT | INHIBIT_SUSPEND)),
-					      G_VARIANT_TYPE ("(u)"),
-					      G_DBUS_CALL_FLAGS_NO_AUTO_START,
-					      -1,
-					      NULL,
-					      &error);
-
-	if (error != NULL) {
-		g_warning ("Could not inhibit power management: %s", error->message);
-		g_error_free (error);
-		return -1;
+	connection = get_dbus_connection ();
+	if (connection != NULL) {
+		g_dbus_connection_call (connection,
+					GSM_NAME,
+					GSM_PATH,
+					GSM_INTERFACE,
+					"Inhibit",
+					g_variant_new ("(susu)",
+						       "nemo",
+						       (guint) 0,
+						       message,
+						       (guint) (INHIBIT_LOGOUT | INHIBIT_SUSPEND)),
+					G_VARIANT_TYPE ("(u)"),
+					G_DBUS_CALL_FLAGS_NO_AUTO_START,
+					-1,
+					NULL,
+					session_inhibit_cb, inhibitor);
+	} else {
+		g_bus_get (G_BUS_TYPE_SYSTEM, NULL, system_bus_cb, inhibitor);
 	}
 
-	g_variant_get (result, "(u)", &cookie);
-	g_variant_unref (result);
+	if (inhibitors == NULL) {
+		inhibitors = g_hash_table_new_full (NULL, NULL, NULL, (GDestroyNotify) inhibitor_release);
+	}
+	last_cookie++;
+	g_hash_table_insert (inhibitors, GINT_TO_POINTER (last_cookie), inhibitor);
 
-	return (int) cookie;
+	return last_cookie;
 }
 
 /**
@@ -1162,37 +1302,9 @@ nemo_inhibit_power_manager (const char *message)
 void
 nemo_uninhibit_power_manager (gint cookie)
 {
-	GDBusConnection *connection;
-	GVariant *result;
-	GError *error = NULL;
+	g_return_if_fail (cookie > 0 && inhibitors != NULL);
 
-	g_return_if_fail (cookie > 0);
-
-	connection = get_dbus_connection ();
-
-	if (connection == NULL) {
-		return;
-	}
-
-	result = g_dbus_connection_call_sync (connection,
-					      GSM_NAME,
-					      GSM_PATH,
-					      GSM_INTERFACE,
-					      "Uninhibit",
-					      g_variant_new ("(u)", (guint) cookie),
-					      NULL,
-					      G_DBUS_CALL_FLAGS_NO_AUTO_START,
-					      -1,
-					      NULL,
-					      &error);
-
-	if (result == NULL) {
-		g_warning ("Could not uninhibit power management: %s", error->message);
-		g_error_free (error);
-		return;
-	}
-
-	g_variant_unref (result);
+	g_hash_table_remove (inhibitors, GINT_TO_POINTER (cookie));
 }
 
 /* Returns TRUE if the file is in XDG_DATA_DIRS or
@@ -1340,6 +1452,7 @@ ensure_dirs_task_ready_cb (GObject *_source,
 
 	g_list_free (original_dirs);
 
+	g_clear_weak_pointer (&data->parent_window);
 	g_hash_table_unref (data->original_dirs_hash);
 	g_free (data);
 }
@@ -1375,7 +1488,8 @@ restore_files_ensure_parent_directories (GHashTable *original_dirs_hash,
 	GTask *ensure_dirs_task;
 
 	data = g_new0 (RestoreFilesData, 1);
-	data->parent_window = parent_window;
+	/* It can be closed until the thread is done */
+	g_set_weak_pointer (&data->parent_window, parent_window);
 	data->original_dirs_hash = g_hash_table_ref (original_dirs_hash);
 
 	ensure_dirs_task = g_task_new (NULL, NULL, ensure_dirs_task_ready_cb, data);

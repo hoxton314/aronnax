@@ -63,3 +63,13 @@ test('Search helpers test',
   find_program('python3'),
   args: [ files('test-search-helpers.py') ] + helper_args,
 )
+
+test('File operations test',
+  executable('test-nemo-file-operations',
+    [ 'test-file-operations.c' ],
+    include_directories: [ rootInclude, ],
+    dependencies: [ gtk, nemo_private, xapp ],
+    c_args: [ nemo_definitions, '-DSCHEMA_DIR="@0@"'.format(meson.project_source_root() / 'libnemo-private') ],
+  ),
+  timeout: 60,
+)

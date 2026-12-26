@@ -89,7 +89,9 @@ trash_state_changed_cb (NemoTrashMonitor *monitor,
 		return;
 	}
 
-	if (self->priv->state == NEMO_FILE_UNDO_MANAGER_STATE_NONE) {
+	/* Putting back the last file also empties the trash, but redoing that
+	 * doesn't need anything from there. */
+	if (self->priv->state != NEMO_FILE_UNDO_MANAGER_STATE_UNDO) {
 		return;
 	}
 
@@ -166,13 +168,12 @@ undo_info_apply_ready (GObject *source,
 		return;
 	}
 
-	if (success) {
-		if (self->priv->last_state == NEMO_FILE_UNDO_MANAGER_STATE_UNDO) {
-			self->priv->state = NEMO_FILE_UNDO_MANAGER_STATE_REDO;
-		} else if (self->priv->last_state == NEMO_FILE_UNDO_MANAGER_STATE_REDO) {
-			self->priv->state = NEMO_FILE_UNDO_MANAGER_STATE_UNDO;
-		}
-
+	if (success && self->priv->last_state == NEMO_FILE_UNDO_MANAGER_STATE_REDO) {
+		/* The redone operation didn't set itself as the new action, so
+		 * there is nothing to undo */
+		file_undo_manager_clear (self);
+	} else if (success) {
+		self->priv->state = NEMO_FILE_UNDO_MANAGER_STATE_REDO;
 		self->priv->info = g_object_ref (info);
 	} else if (user_cancel) {
 		self->priv->state = self->priv->last_state;
@@ -189,15 +190,24 @@ do_undo_redo (NemoFileUndoManager *self,
 	      GtkWindow *parent_window)
 {
 	gboolean undo = self->priv->state == NEMO_FILE_UNDO_MANAGER_STATE_UNDO;
+	NemoFileUndoInfo *info = g_object_ref (self->priv->info);
 
 	self->priv->last_state = self->priv->state;
-	
-	nemo_file_undo_manager_push_flag ();
-	nemo_file_undo_info_apply_async (self->priv->info, undo, parent_window,
-					     undo_info_apply_ready, self);
 
 	/* clear actions while undoing */
 	file_undo_manager_clear (self);
+
+	/* Undoing must not record a new action. Redoing does it like any other
+	 * operation, since what it does may differ from the first time. */
+	if (undo) {
+		nemo_file_undo_manager_push_flag ();
+	}
+	nemo_file_undo_info_apply_async (info, undo, parent_window,
+					     undo_info_apply_ready, self);
+	/* Not every operation pops the flag, don't leave it to the next one */
+	nemo_file_undo_manager_pop_flag ();
+	g_object_unref (info);
+
 	g_signal_emit (self, signals[SIGNAL_UNDO_CHANGED], 0);
 }
 
@@ -233,6 +243,11 @@ void
 nemo_file_undo_manager_set_action (NemoFileUndoInfo *info)
 {
 	NemoFileUndoManager *self = get_singleton ();
+
+	if (info != NULL && nemo_file_undo_info_is_empty (info)) {
+		/* Everything was skipped or failed, the last action still stands */
+		return;
+	}
 
 	DEBUG ("Setting undo information %p", info);
 
