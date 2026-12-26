@@ -4263,6 +4263,9 @@ extension_info_cancel (NemoDirectory *directory)
         directory->details->extension_info_closure = NULL;
 
 		async_job_end (directory, "extension info");
+
+		/* Taken in extension_info_start (). */
+		nemo_directory_unref (directory);
 	}
 }
 	
@@ -4283,8 +4286,6 @@ extension_info_stop (NemoDirectory *directory)
 
 		/* The info is not wanted, so stop it. */
 		extension_info_cancel (directory);
-
-        nemo_directory_unref (directory);
 	}
 }
 
@@ -4598,6 +4599,15 @@ cancel_favorite_check_for_file (NemoDirectory *directory,
 }
 
 static void
+cancel_extension_info_for_file (NemoDirectory *directory,
+				NemoFile      *file)
+{
+	if (directory->details->extension_info_file == file) {
+		extension_info_cancel (directory);
+	}
+}
+
+static void
 cancel_thumbnail_for_file (NemoDirectory *directory,
 			   NemoFile      *file)
 {
@@ -4710,6 +4720,9 @@ nemo_directory_cancel_loading_file_attributes (NemoDirectory      *directory,
 	}
 	if (REQUEST_WANTS_TYPE (request, REQUEST_LINK_INFO)) {
 		cancel_link_info_for_file (directory, file);
+	}
+	if (REQUEST_WANTS_TYPE (request, REQUEST_EXTENSION_INFO)) {
+		cancel_extension_info_for_file (directory, file);
 	}
 	if (REQUEST_WANTS_TYPE (request, REQUEST_THUMBNAIL)) {
 		cancel_thumbnail_for_file (directory, file);
