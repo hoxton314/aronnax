@@ -57,6 +57,9 @@ struct NemoBookmarkList {
     GUnixMountMonitor *unix_mount_monitor;
 
     guint idle_notify_id;
+
+    /* Of the bookmarks file as last loaded or saved here */
+    char *etag;
 };
 
 struct NemoBookmarkListClass {

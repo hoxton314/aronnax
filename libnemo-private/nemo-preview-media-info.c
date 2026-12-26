@@ -82,6 +82,8 @@ is_playlist (const gchar *mime_type)
     return FALSE;
 }
 
+static gint init_done = 0;
+
 /* Metadata only needs core GStreamer and pbutils; playback has its own check */
 gboolean
 nemo_preview_media_info_available (void)
@@ -101,10 +103,37 @@ nemo_preview_media_info_available (void)
             g_clear_error (&error);
         }
 
+        g_atomic_int_set (&init_done, 1);
         g_once_init_leave (&initialized, 1);
     }
 
     return available;
+}
+
+gboolean
+nemo_preview_media_info_initialized (void)
+{
+    return g_atomic_int_get (&init_done) != 0;
+}
+
+static void
+init_thread (GTask        *task,
+             gpointer      source_object,
+             gpointer      task_data,
+             GCancellable *cancellable)
+{
+    g_task_return_boolean (task, nemo_preview_media_info_available ());
+}
+
+/* GStreamer can take seconds to start, when it has to scan its plugins */
+void
+nemo_preview_media_info_init_async (GAsyncReadyCallback callback,
+                                    gpointer            user_data)
+{
+    GTask *task = g_task_new (NULL, NULL, callback, user_data);
+
+    g_task_run_in_thread (task, init_thread);
+    g_object_unref (task);
 }
 
 gboolean
@@ -119,7 +148,9 @@ nemo_preview_media_info_supported (NemoFile *file)
                !is_playlist (mime_type);
     g_free (mime_type);
 
-    return is_media && nemo_preview_media_info_available ();
+    /* Only known for sure once initialized, which is for the caller to start */
+    return is_media &&
+           (!nemo_preview_media_info_initialized () || nemo_preview_media_info_available ());
 }
 
 static GBytes *

@@ -1104,8 +1104,11 @@ make_exec_callback (NemoFile *file,
 
     if (error == NULL) {
         gchar *path = nemo_file_get_path (params->file);
+        gchar *quoted_path = nemo_quote_for_command (path);
+
         nemo_launch_application_from_command (gtk_widget_get_screen (GTK_WIDGET (params->parent_window)),
-                                              path, FALSE, NULL);
+                                              quoted_path, FALSE, NULL);
+        g_free (quoted_path);
         g_free (path);
     }
     nemo_report_error_setting_permissions (file, error, NULL);
@@ -1534,7 +1537,9 @@ launch_application (GAppInfo *application,
 			g_strv_contains ((const gchar * const*) sortable_image_viewers, g_app_info_get_executable (application))) {
 
 			single_file = nemo_file_get_by_uri (uris->data);
-			if (nemo_mime_file_is_image (single_file)) {
+			/* The tab can be closed before the file was ready to open */
+			if (nemo_mime_file_is_image (single_file) &&
+			    parameters->slot != NULL && parameters->slot->content_view != NULL) {
 				add_sorted_view_uris (uris, application, parameters);
 			}
 			nemo_file_unref (single_file);
@@ -1660,7 +1665,7 @@ activate_files (ActivateParameters *parameters)
 
 		uri = nemo_file_get_activation_uri (file);
 		executable_path = g_filename_from_uri (uri, NULL, NULL);
-		quoted_path = g_shell_quote (executable_path);
+		quoted_path = nemo_quote_for_command (executable_path);
 
 		DEBUG ("Launching file path %s", quoted_path);
 
@@ -1677,7 +1682,7 @@ activate_files (ActivateParameters *parameters)
 
 		uri = nemo_file_get_activation_uri (file);
 		executable_path = g_filename_from_uri (uri, NULL, NULL);
-		quoted_path = g_shell_quote (executable_path);
+		quoted_path = nemo_quote_for_command (executable_path);
 
 		DEBUG ("Launching in terminal file quoted path %s", quoted_path);
 
@@ -2051,14 +2056,15 @@ activate_activation_uris_ready_callback (GList *files_ignore,
 static void
 activation_get_activation_uris (ActivateParameters *parameters)
 {
-	GList *l, *files;
+	GList *l, *next, *files;
 	NemoFile *file;
 	LaunchLocation *location;
 
 	/* link target info might be stale, re-read it */
-	for (l = parameters->locations; l != NULL; l = l->next) {
+	for (l = parameters->locations; l != NULL; l = next) {
 		location = l->data;
 		file = location->file;
+		next = l->next;
 
 		if (file_was_cancelled (file)) {
 			launch_location_free (location);

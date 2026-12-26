@@ -6185,7 +6185,7 @@ run_script_callback (GtkAction *action, gpointer callback_data)
 	g_assert (local_file_path != NULL);
 	g_free (file_uri);
 
-	quoted_path = g_shell_quote (local_file_path);
+	quoted_path = nemo_quote_for_command (local_file_path);
 	g_free (local_file_path);
 
 	old_working_dir = change_to_view_directory (launch_parameters->directory_view);
@@ -7312,6 +7312,7 @@ open_in_terminal (const gchar *path)
     gchar **token;
     gchar **argv;
     gint i;
+    GError *error = NULL;
 
     gsetting_terminal = g_settings_get_string (gnome_terminal_preferences,
                                                GNOME_DESKTOP_TERMINAL_EXEC);
@@ -7323,7 +7324,8 @@ open_in_terminal (const gchar *path)
     }
     argv[i] = NULL;
 
-    g_spawn_async (path, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
+    g_spawn_async (path, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error);
+    nemo_report_launch_error (error, NULL);
 
     g_free (gsetting_terminal);
     g_strfreev (token);

@@ -36,6 +36,12 @@
 
 #define PREVIEW_IMAGE_HEIGHT 200
 
+/* While the selection moves faster than this, only the details follow it */
+#define LOAD_DELAY_MS 120
+
+/* A fetch can't be interrupted. The second one is for when the first is stuck. */
+#define MAX_MEDIA_FETCHES 2
+
 struct _NemoPreviewPane {
     GtkBox parent;
 };
@@ -59,6 +65,11 @@ typedef struct {
     time_t current_mtime;
     gulong file_changed_id;
     GCancellable *info_cancellable;
+    guint media_fetches;
+    gboolean media_init_started;
+
+    guint load_timeout_id;
+    gint64 last_file_time;
 
     gboolean initial_position_set;
     guint details_height_save_id;
@@ -135,6 +146,9 @@ cancel_info_fetch (NemoPreviewPane *pane)
 }
 
 #ifdef HAVE_GSTREAMER
+static void start_info_fetch (NemoPreviewPane *pane, NemoFile *file);
+static void load_current_file (NemoPreviewPane *pane);
+
 /* Without playback, the cover goes to the image widget instead of the video poster */
 static void
 show_media_info (NemoPreviewPane *pane,
@@ -153,7 +167,8 @@ show_media_info (NemoPreviewPane *pane,
     }
 }
 
-/* A cancelled fetch is for a file no longer shown, so only other failures are reported */
+/* A cancelled fetch is for a file no longer shown, so only other failures are reported.
+ * The current file can be waiting for it to end, though. */
 static void
 media_info_ready (GObject      *source_object,
                   GAsyncResult *result,
@@ -164,9 +179,16 @@ media_info_ready (GObject      *source_object,
     g_autoptr(GError) error = NULL;
     g_autoptr(NemoPreviewInfo) info = nemo_preview_media_info_fetch_finish (result, &error);
 
+    priv->media_fetches--;
+
     if (info != NULL) {
         show_media_info (pane, info);
-    } else if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    } else if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        if (priv->current_file != NULL && priv->current_kind == PREVIEW_KIND_MEDIA &&
+            priv->info_cancellable == NULL && priv->load_timeout_id == 0) {
+            start_info_fetch (pane, priv->current_file);
+        }
+    } else {
         nemo_preview_details_set_row (NEMO_PREVIEW_DETAILS (priv->details_widget),
                                       NEMO_PREVIEW_ROW_FORMAT,
                                       _("Unable to read media information"));
@@ -248,6 +270,12 @@ start_info_fetch (NemoPreviewPane *pane,
     switch (priv->current_kind) {
 #ifdef HAVE_GSTREAMER
     case PREVIEW_KIND_MEDIA:
+        /* Otherwise started when that changes */
+        if (!nemo_preview_media_info_initialized () || priv->media_fetches >= MAX_MEDIA_FETCHES) {
+            break;
+        }
+
+        priv->media_fetches++;
         priv->info_cancellable = g_cancellable_new ();
         nemo_preview_media_info_fetch (file, priv->info_cancellable, media_info_ready, g_object_ref (pane));
         break;
@@ -272,6 +300,23 @@ video_release_focus (NemoPreviewVideo *video,
         nemo_window_grab_focus (NEMO_WINDOW (toplevel));
     }
 }
+
+static void
+media_init_ready (GObject      *source_object,
+                  GAsyncResult *result,
+                  gpointer      user_data)
+{
+    g_autoptr(NemoPreviewPane) pane = NEMO_PREVIEW_PANE (user_data);
+    NemoPreviewPanePrivate *priv = nemo_preview_pane_get_instance_private (pane);
+
+    if (priv->current_file != NULL && priv->current_kind == PREVIEW_KIND_MEDIA) {
+        priv->current_kind = classify_file (priv->current_file);
+
+        if (priv->load_timeout_id == 0) {
+            load_current_file (pane);
+        }
+    }
+}
 #endif
 
 static void
@@ -281,7 +326,13 @@ update_top_widget (NemoPreviewPane *pane,
     NemoPreviewPanePrivate *priv = nemo_preview_pane_get_instance_private (pane);
 
 #ifdef HAVE_GSTREAMER
-    if (priv->current_kind == PREVIEW_KIND_MEDIA && nemo_preview_video_available ()) {
+    if (priv->current_kind == PREVIEW_KIND_MEDIA && !nemo_preview_media_info_initialized ()) {
+        /* Shows the thumbnail or icon until then */
+        if (!priv->media_init_started) {
+            priv->media_init_started = TRUE;
+            nemo_preview_media_info_init_async (media_init_ready, g_object_ref (pane));
+        }
+    } else if (priv->current_kind == PREVIEW_KIND_MEDIA && nemo_preview_video_available ()) {
         if (priv->video_widget == NULL) {
             priv->video_widget = nemo_preview_video_new ();
             g_signal_connect (priv->video_widget, "release-focus", G_CALLBACK (video_release_focus), NULL);
@@ -302,6 +353,27 @@ update_top_widget (NemoPreviewPane *pane,
 
     nemo_preview_image_set_file (NEMO_PREVIEW_IMAGE (priv->image_widget), file);
     gtk_stack_set_visible_child (GTK_STACK (priv->top_stack), priv->image_widget);
+}
+
+static void
+load_current_file (NemoPreviewPane *pane)
+{
+    NemoPreviewPanePrivate *priv = nemo_preview_pane_get_instance_private (pane);
+
+    update_top_widget (pane, priv->current_file);
+    start_info_fetch (pane, priv->current_file);
+}
+
+static gboolean
+load_timeout_cb (gpointer user_data)
+{
+    NemoPreviewPane *pane = NEMO_PREVIEW_PANE (user_data);
+    NemoPreviewPanePrivate *priv = nemo_preview_pane_get_instance_private (pane);
+
+    priv->load_timeout_id = 0;
+    load_current_file (pane);
+
+    return G_SOURCE_REMOVE;
 }
 
 /* Updated in place: show_file() ignores the current file, and re-setting it would restart playback */
@@ -341,6 +413,8 @@ set_current_file (NemoPreviewPane *pane,
                   NemoFile        *file)
 {
     NemoPreviewPanePrivate *priv = nemo_preview_pane_get_instance_private (pane);
+
+    g_clear_handle_id (&priv->load_timeout_id, g_source_remove);
 
     if (priv->current_file != NULL) {
         g_signal_handler_disconnect (priv->current_file, priv->file_changed_id);
@@ -443,19 +517,43 @@ nemo_preview_pane_new (void)
 }
 
 static void
+clear_top_widget (NemoPreviewPane *pane)
+{
+    NemoPreviewPanePrivate *priv = nemo_preview_pane_get_instance_private (pane);
+
+    nemo_preview_image_set_file (NEMO_PREVIEW_IMAGE (priv->image_widget), NULL);
+#ifdef HAVE_GSTREAMER
+    if (priv->video_widget != NULL) {
+        nemo_preview_video_set_file (NEMO_PREVIEW_VIDEO (priv->video_widget), NULL);
+    }
+#endif
+}
+
+static void
 show_file (NemoPreviewPane *pane,
            NemoFile        *file)
 {
     NemoPreviewPanePrivate *priv = nemo_preview_pane_get_instance_private (pane);
+    gint64 now = g_get_monotonic_time ();
+    gboolean moving = now - priv->last_file_time < LOAD_DELAY_MS * 1000;
 
     if (file == priv->current_file) {
         return;
     }
 
+    priv->last_file_time = now;
+
     set_current_file (pane, file);
-    update_top_widget (pane, file);
     nemo_preview_details_set_file (NEMO_PREVIEW_DETAILS (priv->details_widget), file);
-    start_info_fetch (pane, file);
+
+    if (moving) {
+        /* Someone is going through the files, don't start work for each */
+        cancel_info_fetch (pane);
+        clear_top_widget (pane);
+        priv->load_timeout_id = g_timeout_add (LOAD_DELAY_MS, load_timeout_cb, pane);
+    } else {
+        load_current_file (pane);
+    }
 
     gtk_widget_hide (priv->empty_label);
     gtk_widget_show (priv->vpaned);
@@ -470,12 +568,7 @@ show_empty_state (NemoPreviewPane *pane,
     cancel_info_fetch (pane);
     set_current_file (pane, NULL);
 
-    nemo_preview_image_set_file (NEMO_PREVIEW_IMAGE (priv->image_widget), NULL);
-#ifdef HAVE_GSTREAMER
-    if (priv->video_widget != NULL) {
-        nemo_preview_video_set_file (NEMO_PREVIEW_VIDEO (priv->video_widget), NULL);
-    }
-#endif
+    clear_top_widget (pane);
     nemo_preview_details_set_file (NEMO_PREVIEW_DETAILS (priv->details_widget), NULL);
 
     gtk_widget_hide (priv->vpaned);

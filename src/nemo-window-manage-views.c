@@ -227,9 +227,9 @@ handle_go_forward (NemoWindowSlot *slot,
 	for (i = 0; i < slot->location_change_distance; ++i) {
 		bookmark = NEMO_BOOKMARK (slot->forward_list->data);
 		slot->forward_list =
-			g_list_remove (slot->back_list, bookmark);
+			g_list_remove (slot->forward_list, bookmark);
 		slot->back_list =
-			g_list_prepend (slot->forward_list, bookmark);
+			g_list_prepend (slot->back_list, bookmark);
 	}
 
 	/* One bookmark falls out of back/forward lists and becomes viewed location */
@@ -759,6 +759,8 @@ begin_location_change (NemoWindowSlot        *slot,
 				       NEMO_FILE_ATTRIBUTE_MOUNT,
                                        got_file_info_for_view_selection_callback,
 				       slot);
+
+	nemo_window_queue_show (nemo_window_slot_get_window (slot));
 }
 
 typedef struct {
@@ -997,15 +999,18 @@ got_file_info_for_view_selection_callback (NemoFile *file,
 							location, error);
 		}
 
-		if (!gtk_widget_get_visible (GTK_WIDGET (window))) {
-			/* Destroy never-had-a-chance-to-be-seen window. This case
-			 * happens when a new window cannot display its initial URI.
+		if (slot->location == NULL && slot->pane->slots->next == NULL) {
+			/* Destroy the window if it only has this tab, which never
+			 * loaded. This case happens when a new window cannot display
+			 * its initial URI.
 			 */
-			/* if this is the only window, we don't want to quit, so we redirect it to home */
+			/* if this is the only window, we don't want to quit, so we redirect it to home.
+			 * The same goes for a pane next to another one. */
 
 			app = nemo_application_get_singleton ();
 
-			if (g_list_length (gtk_application_get_windows (GTK_APPLICATION (app))) == 1) {
+			if (nemo_window_split_view_showing (window) ||
+			    g_list_length (gtk_application_get_windows (GTK_APPLICATION (app))) == 1) {
 				/* the user could have typed in a home directory that doesn't exist,
 				   in which case going home would cause an infinite loop, so we
 				   better test for that */
@@ -1844,6 +1849,13 @@ nemo_window_slot_stop_loading (NemoWindowSlot *slot)
 
 	window = nemo_window_slot_get_window (slot);
 
+	if (slot->location == NULL) {
+		/* A new tab has nothing to go back to */
+		end_location_change (slot);
+		nemo_window_pane_close_slot (slot->pane, slot);
+		return;
+	}
+
 	nemo_view_stop_loading (slot->content_view);
 
 	if (slot->new_content_view != NULL) {
@@ -1863,8 +1875,12 @@ nemo_window_slot_set_content_view (NemoWindowSlot *slot,
 	char *uri;
 
 	g_assert (slot != NULL);
-	g_assert (slot->location != NULL);
 	g_assert (id != NULL);
+
+	/* A new tab whose location is still loading */
+	if (slot->location == NULL) {
+		return;
+	}
 
 	uri = nemo_window_slot_get_location_uri (slot);
 	DEBUG ("Change view of window %s to %s", uri, id);

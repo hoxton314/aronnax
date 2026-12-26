@@ -27,6 +27,7 @@
 #include "nemo-icon-info.h"
 #include "nemo-thumbnails.h"
 #include <glib/gi18n.h>
+#include <string.h>
 
 #define DEBUG_FLAG NEMO_DEBUG_PREVIEW_PANE
 #include "nemo-debug.h"
@@ -35,6 +36,9 @@
 #define MAX_ICON_SIZE 128
 
 #define RESIZE_DEBOUNCE_MS 150
+
+/* Takes up to 400 MB when decoded */
+#define MAX_DECODED_PIXELS (100 * 1000 * 1000)
 
 struct _NemoPreviewImage {
     GtkBox parent;
@@ -82,6 +86,7 @@ struct _LoadImageData {
     gint ui_scale;
     gint image_width;
     gint image_height;
+    gboolean too_large;
 };
 
 G_DEFINE_TYPE_WITH_PRIVATE (NemoPreviewImage, nemo_preview_image, GTK_TYPE_BOX)
@@ -377,6 +382,34 @@ loader_size_prepared (GdkPixbufLoader *loader,
     gdk_pixbuf_loader_set_size (loader, MAX (1, width * scale), MAX (1, height * scale));
 }
 
+/* PNGs are always decoded at full size, and a small file can hold a huge one.
+ * The loader can't be asked for the size: glycin's reports it once it's done. */
+static void
+check_png_size (const guchar  *buffer,
+                gsize          length,
+                LoadImageData *data)
+{
+    static const guchar signature[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+    guint32 width, height;
+
+    /* The signature, the length and type of the IHDR chunk, then the size */
+    if (length < 24 || memcmp (buffer, signature, sizeof (signature)) != 0) {
+        return;
+    }
+
+    memcpy (&width, buffer + 16, sizeof (width));
+    memcpy (&height, buffer + 20, sizeof (height));
+    width = GUINT32_FROM_BE (width);
+    height = GUINT32_FROM_BE (height);
+
+    if (width <= G_MAXINT && height <= G_MAXINT &&
+        (guint64) width * height > MAX_DECODED_PIXELS) {
+        data->image_width = width;
+        data->image_height = height;
+        data->too_large = TRUE;
+    }
+}
+
 static GdkPixbuf *
 load_pixbuf_from_stream (GInputStream  *stream,
                          LoadImageData *data,
@@ -388,12 +421,18 @@ load_pixbuf_from_stream (GInputStream  *stream,
     guchar buffer[65536];
     gssize n_read;
     gboolean ok = TRUE;
+    gboolean first = TRUE;
 
     loader = gdk_pixbuf_loader_new ();
     g_signal_connect (loader, "size-prepared", G_CALLBACK (loader_size_prepared), data);
 
     while (ok && (n_read = g_input_stream_read (stream, buffer, sizeof (buffer), cancellable, error)) > 0) {
-        ok = gdk_pixbuf_loader_write (loader, buffer, n_read, error);
+        if (first) {
+            check_png_size (buffer, n_read, data);
+            first = FALSE;
+        }
+
+        ok = !data->too_large && gdk_pixbuf_loader_write (loader, buffer, n_read, error);
     }
 
     ok = ok && n_read == 0;
@@ -479,6 +518,7 @@ load_image_thread (GTask        *task,
     if (data->bytes != NULL) {
         pixbuf = load_pixbuf_from_bytes (data->bytes, data, cancellable, &error);
         data->image_width = data->image_height = 0;
+        data->too_large = FALSE;
         log_load_error ("embedded image", &error);
     }
 
@@ -496,6 +536,7 @@ load_image_thread (GTask        *task,
     }
 
     if (pixbuf == NULL && data->thumbnail_path != NULL) {
+        data->too_large = FALSE;
         pixbuf = load_pixbuf_at_size (data->thumbnail_path, data, cancellable, &error);
         data->image_width = data->image_height = 0;
         log_load_error (data->thumbnail_path, &error);
@@ -573,6 +614,12 @@ load_image_callback (GObject      *source_object,
     }
 
     /* The file was an image gdk-pixbuf should handle, so tell it apart from an unpreviewable type */
+    if (data->too_large) {
+        show_message (widget, _("Image too large to preview"));
+        set_image_size (widget, data->image_width, data->image_height);
+        return;
+    }
+
     if (data->file_path != NULL) {
         show_message (widget, _("Unable to load image"));
     } else {

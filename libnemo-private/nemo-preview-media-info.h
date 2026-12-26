@@ -29,6 +29,9 @@
 #include "nemo-preview-info.h"
 
 gboolean         nemo_preview_media_info_available    (void);
+gboolean         nemo_preview_media_info_initialized  (void);
+void             nemo_preview_media_info_init_async   (GAsyncReadyCallback  callback,
+                                                       gpointer             user_data);
 gboolean         nemo_preview_media_info_supported    (NemoFile            *file);
 void             nemo_preview_media_info_fetch        (NemoFile            *file,
                                                        GCancellable        *cancellable,

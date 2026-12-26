@@ -51,6 +51,9 @@ void nemo_launch_application_from_command_array (GdkScreen                      
 						     const char                        *command_string,
 						     gboolean                           use_terminal,
 						     const char * const *               parameters);
+char *nemo_quote_for_command             (const char                        *argument);
+void nemo_report_launch_error            (GError                            *error,
+						  GtkWindow                         *parent_window);
 void nemo_launch_desktop_file		 (GdkScreen                         *screen,
 						  const char                        *desktop_file_uri,
 						  const GList                       *parameter_uris,

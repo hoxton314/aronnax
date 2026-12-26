@@ -652,7 +652,7 @@ action_split_view_callback (GtkAction *action,
 		}
 
 		slot = nemo_window_get_active_slot (window);
-		if (slot != NULL) {
+		if (slot != NULL && slot->content_view != NULL) {
 			nemo_view_update_menus (slot->content_view);
 		}
 	}
@@ -1349,7 +1349,9 @@ action_new_folder_callback (GtkAction *action,
     NemoWindow *window = user_data;
     NemoView *view = get_current_view (window);
 
-    nemo_view_new_folder (view);
+    if (view != NULL) {
+        nemo_view_new_folder (view);
+    }
 }
 
 static void
@@ -1359,6 +1361,7 @@ open_in_terminal_other (const gchar *path)
     gchar **token;
     gchar **argv;
     gint i;
+    GError *error = NULL;
 
     gsetting_terminal = g_settings_get_string (gnome_terminal_preferences,
                                                GNOME_DESKTOP_TERMINAL_EXEC);
@@ -1370,7 +1373,8 @@ open_in_terminal_other (const gchar *path)
     }
     argv[i] = NULL;
 
-    g_spawn_async (path, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
+    g_spawn_async (path, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error);
+    nemo_report_launch_error (error, NULL);
 
     g_free (gsetting_terminal);
     g_strfreev (token);
@@ -1387,6 +1391,10 @@ action_open_terminal_callback(GtkAction *action, gpointer callback_data)
     window = NEMO_WINDOW(callback_data);
 
     view = get_current_view (window);
+
+    if (view == NULL) {
+        return;
+    }
 
     gchar *path;
     gchar *uri = nemo_view_get_backing_uri (view);
@@ -1409,7 +1417,9 @@ on_file_menu_show (GtkWidget *widget, gpointer user_data)
     window = NEMO_WINDOW (user_data);
     view = get_current_view (window);
 
-    nemo_view_update_actions_and_extensions (view);
+    if (view != NULL) {
+        nemo_view_update_actions_and_extensions (view);
+    }
 }
 
 static const GtkActionEntry main_entries[] = {

@@ -140,6 +140,7 @@ struct NemoPropertiesWindowDetails {
 
  	guint64 volume_capacity;
  	guint64 volume_free;
+	GCancellable *volume_usage_cancellable;
 
 	GdkRGBA used_color;
 	GdkRGBA free_color;
@@ -236,7 +237,8 @@ static GtkLabel *attach_ellipsizing_value_label   (GtkGrid *grid,
 						   const char *initial_text,
 						   PangoEllipsizeMode ellipsize_mode);
 
-static GtkWidget* create_pie_widget 		  (NemoPropertiesWindow *window);
+static GtkWidget* create_pie_widget 		  (NemoPropertiesWindow *window,
+						   GFileInfo          *info);
 
 G_DEFINE_TYPE (NemoPropertiesWindow, nemo_properties_window, GTK_TYPE_DIALOG);
 
@@ -1998,32 +2000,47 @@ attach_owner_combo_box (GtkGrid *grid,
 	return combo_box;
 }
 
-static gboolean
-file_has_prefix (NemoFile *file,
-		 GList *prefix_candidates)
+static GHashTable *
+get_directory_locations (GList *files)
 {
-	GList *p;
-	GFile *location, *candidate_location;
+	GHashTable *locations;
+	GList *l;
+
+	locations = g_hash_table_new_full (g_file_hash, (GEqualFunc) g_file_equal,
+					   g_object_unref, NULL);
+
+	for (l = files; l != NULL; l = l->next) {
+		if (nemo_file_is_directory (NEMO_FILE (l->data))) {
+			g_hash_table_add (locations, nemo_file_get_location (NEMO_FILE (l->data)));
+		}
+	}
+
+	return locations;
+}
+
+/* Whether any of the directories contains the file, at any depth */
+static gboolean
+file_is_inside (NemoFile *file,
+		GHashTable *directories)
+{
+	GFile *location, *parent;
+	gboolean found = FALSE;
+
+	if (g_hash_table_size (directories) == 0) {
+		return FALSE;
+	}
 
 	location = nemo_file_get_location (file);
 
-	for (p = prefix_candidates; p != NULL; p = p->next) {
-		if (file == p->data) {
-			continue;
-		}
-
-		candidate_location = nemo_file_get_location (NEMO_FILE (p->data));
-		if (g_file_has_prefix (location, candidate_location)) {
-			g_object_unref (location);
-			g_object_unref (candidate_location);
-			return TRUE;
-		}
-		g_object_unref (candidate_location);
+	while (!found && (parent = g_file_get_parent (location)) != NULL) {
+		g_object_unref (location);
+		location = parent;
+		found = g_hash_table_contains (directories, location);
 	}
 
 	g_object_unref (location);
 
-	return FALSE;
+	return found;
 }
 
 static gchar *
@@ -2056,8 +2073,11 @@ directory_contents_value_field_update (NemoPropertiesWindow *window)
 	GList *l;
 	guint file_unreadable;
 	goffset file_size;
+	GHashTable *directories;
 
 	g_assert (NEMO_IS_PROPERTIES_WINDOW (window));
+
+	directories = get_directory_locations (window->details->target_files);
 
 	status = NEMO_REQUEST_DONE;
 	total_count = window->details->total_count;
@@ -2068,7 +2088,7 @@ directory_contents_value_field_update (NemoPropertiesWindow *window)
 	for (l = window->details->target_files; l; l = l->next) {
 		file = NEMO_FILE (l->data);
 
-		if (file_has_prefix (file, window->details->target_files)) {
+		if (file_is_inside (file, directories)) {
 			/* don't count nested files twice */
 			continue;
 		}
@@ -2096,6 +2116,8 @@ directory_contents_value_field_update (NemoPropertiesWindow *window)
 			total_size += nemo_file_get_size (file);
 		}
 	}
+
+	g_hash_table_destroy (directories);
 
 	/* If we've already displayed the total once, don't do another visible
 	 * count-up if the deep_count happens to get invalidated.
@@ -2125,13 +2147,16 @@ directory_contents_value_field_update (NemoPropertiesWindow *window)
 			text = g_strdup ("...");
 		}
 	} else {
+		g_autofree gchar *count_text = g_strdup_printf ("%'d", total_count);
+
 		if (total_hidden > 0) {
+			g_autofree gchar *hidden_text = g_strdup_printf ("%'d", total_hidden);
+
 			text = g_strdup_printf (ngettext("%1$s item (and %2$s hidden)", "%1$s items (and %2$s hidden)", total_count),
-						g_strdup_printf("%'d", total_count),
-						g_strdup_printf("%'d", total_hidden));
+						count_text, hidden_text);
 		} else {
 			text = g_strdup_printf (ngettext("%1$s item", "%1$s items", total_count),
-						g_strdup_printf("%'d", total_count));
+						count_text);
 		}
 
 		if (unreadable_directory_count != 0) {
@@ -2918,9 +2943,9 @@ _pie_style_shade (GdkRGBA *a,
 
 
 static GtkWidget*
-create_pie_widget (NemoPropertiesWindow *window)
+create_pie_widget (NemoPropertiesWindow *window,
+		   GFileInfo *info)
 {
-	NemoFile		*file;
 	GtkGrid                 *grid;
 	GtkStyleContext		*style;
 	GtkWidget 		*pie_canvas;
@@ -2934,19 +2959,12 @@ create_pie_widget (NemoPropertiesWindow *window)
 	gchar 			*used;
 	gchar 			*free;
 	const char		*fs_type;
-	gchar			*uri;
-	GFile *location;
-	GFileInfo *info;
 	int prefix;
 
 	prefix = nemo_global_preferences_get_size_prefix_preference ();
 	capacity = g_format_size_full (window->details->volume_capacity, prefix);
 	free 	 = g_format_size_full (window->details->volume_free, prefix);
 	used 	 = g_format_size_full (window->details->volume_capacity - window->details->volume_free, prefix);
-
-	file = get_original_file (window);
-
-	uri = nemo_file_get_activation_uri (file);
 
 	grid = GTK_GRID (gtk_grid_new ());
 	gtk_container_set_border_width (GTK_CONTAINER (grid), 5);
@@ -2990,22 +3008,13 @@ create_pie_widget (NemoPropertiesWindow *window)
 	capacity_label = gtk_label_new (g_strconcat (_("Total capacity:"), " ", capacity, NULL));
 	fstype_label = gtk_label_new (NULL);
 
-	location = g_file_new_for_uri (uri);
-	info = g_file_query_filesystem_info (location, G_FILE_ATTRIBUTE_FILESYSTEM_TYPE,
-					     NULL, NULL);
-	if (info) {
-		fs_type = g_file_info_get_attribute_string (info, G_FILE_ATTRIBUTE_FILESYSTEM_TYPE);
-		if (fs_type != NULL) {
-			gchar *str = g_strconcat (_("Filesystem type:"), " ", fs_type, NULL);
-			gtk_label_set_text (GTK_LABEL (fstype_label), str);
-			g_free (str);
-		}
-
-		g_object_unref (info);
+	fs_type = g_file_info_get_attribute_string (info, G_FILE_ATTRIBUTE_FILESYSTEM_TYPE);
+	if (fs_type != NULL) {
+		gchar *str = g_strconcat (_("Filesystem type:"), " ", fs_type, NULL);
+		gtk_label_set_text (GTK_LABEL (fstype_label), str);
+		g_free (str);
 	}
-	g_object_unref (location);
 
-	g_free (uri);
 	g_free (capacity);
 	g_free (used);
 	g_free (free);
@@ -3038,40 +3047,64 @@ create_pie_widget (NemoPropertiesWindow *window)
 	return GTK_WIDGET (grid);
 }
 
-static GtkWidget*
-create_volume_usage_widget (NemoPropertiesWindow *window)
+typedef struct {
+	NemoPropertiesWindow *window;
+	GtkWidget *box;
+} VolumeUsageData;
+
+static void
+volume_usage_ready_cb (GObject *source_object,
+		       GAsyncResult *res,
+		       gpointer user_data)
 {
-	GtkWidget *piewidget;
-	gchar *uri;
-	NemoFile *file;
-	GFile *location;
-	GFileInfo *info;
+	VolumeUsageData *data = user_data;
+	NemoPropertiesWindow *window = data->window;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GFileInfo) info = NULL;
 
-	file = get_original_file (window);
+	info = g_file_query_filesystem_info_finish (G_FILE (source_object), res, &error);
 
-	uri = nemo_file_get_activation_uri (file);
-
-	location = g_file_new_for_uri (uri);
-	g_free (uri);
-	info = g_file_query_filesystem_info (location, "filesystem::*", NULL, NULL);
-
-	if (info) {
+	if (info != NULL) {
 		window->details->volume_capacity = g_file_info_get_attribute_uint64 (info, G_FILE_ATTRIBUTE_FILESYSTEM_SIZE);
 		window->details->volume_free = g_file_info_get_attribute_uint64 (info, G_FILE_ATTRIBUTE_FILESYSTEM_FREE);
 
-		g_object_unref (info);
-	} else {
-		window->details->volume_capacity = 0;
-		window->details->volume_free = 0;
+		gtk_container_add (GTK_CONTAINER (data->box), create_pie_widget (window, info));
+		gtk_widget_show_all (data->box);
+	} else if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+		gtk_widget_hide (data->box);
 	}
 
-	g_object_unref (location);
+	g_object_unref (data->window);
+	g_object_unref (data->box);
+	g_free (data);
+}
 
-	piewidget = create_pie_widget (window);
+/* Filled in later, as the filesystem can take long to answer */
+static GtkWidget*
+create_volume_usage_widget (NemoPropertiesWindow *window)
+{
+	VolumeUsageData *data;
+	g_autofree gchar *uri = NULL;
+	g_autoptr(GFile) location = NULL;
 
-        gtk_widget_show_all (piewidget);
+	uri = nemo_file_get_activation_uri (get_original_file (window));
+	location = g_file_new_for_uri (uri);
 
-	return piewidget;
+	data = g_new0 (VolumeUsageData, 1);
+	data->window = g_object_ref (window);
+	data->box = g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+
+	/* Room for the chart, so the window doesn't grow when it appears */
+	gtk_widget_set_size_request (data->box, -1, 210);
+	gtk_widget_show (data->box);
+
+	window->details->volume_usage_cancellable = g_cancellable_new ();
+	g_file_query_filesystem_info_async (location, "filesystem::*",
+					    G_PRIORITY_DEFAULT,
+					    window->details->volume_usage_cancellable,
+					    volume_usage_ready_cb, data);
+
+	return data->box;
 }
 
 static void
@@ -5285,6 +5318,11 @@ real_destroy (GtkWidget *object)
 	window = NEMO_PROPERTIES_WINDOW (object);
 
 	remove_window (window);
+
+	if (window->details->volume_usage_cancellable != NULL) {
+		g_cancellable_cancel (window->details->volume_usage_cancellable);
+		g_clear_object (&window->details->volume_usage_cancellable);
+	}
 
 	for (l = window->details->original_files; l != NULL; l = l->next) {
 		nemo_file_monitor_remove (NEMO_FILE (l->data), &window->details->original_files);

@@ -80,6 +80,9 @@
 
 #define MAX_TITLE_LENGTH 180
 
+/* How long a new window waits for one of its tabs to load before it's shown, in ms */
+#define SHOW_WINDOW_DELAY 1000
+
 /* Forward and back buttons on the mouse */
 static gboolean mouse_extra_buttons = TRUE;
 static guint mouse_forward_button = 9;
@@ -884,6 +887,8 @@ nemo_window_destroy (GtkWidget *object)
 
 	DEBUG ("Destroying window");
 
+	g_clear_handle_id (&window->details->show_timeout_id, g_source_remove);
+
 	/* close the sidebar first */
 	nemo_window_tear_down_sidebar (window);
 
@@ -919,10 +924,6 @@ nemo_window_finalize (GObject *object)
 		window->details->sidebar_width_handler_id = 0;
 	}
 
-    g_signal_handlers_disconnect_by_func (nemo_preferences,
-                                          nemo_window_sync_thumbnail_action,
-                                          window);
-
     clear_menu_hide_delay (window);
 
 	nemo_window_finalize_menus (window);
@@ -940,13 +941,42 @@ nemo_window_finalize (GObject *object)
 	G_OBJECT_CLASS (nemo_window_parent_class)->finalize (object);
 }
 
+static void
+show_window_and_panes (NemoWindow *window)
+{
+	NemoWindowSlot *slot;
+	NemoWindowPane *pane;
+	GList *l, *walk;
+
+	g_clear_handle_id (&window->details->show_timeout_id, g_source_remove);
+
+	for (walk = window->details->panes; walk; walk = walk->next) {
+		pane = walk->data;
+
+		gtk_widget_show (GTK_WIDGET (pane));
+
+		for (l = pane->slots; l != NULL; l = l->next) {
+			slot = l->data;
+
+			if (slot->visible) {
+				nemo_window_slot_update_title (slot);
+				nemo_window_slot_update_icon (slot);
+			}
+		}
+	}
+
+	if (!aronnax_picker_keeps_focus (GTK_WINDOW (window))) {
+		nemo_window_pane_grab_focus (window->details->active_pane);
+	}
+
+	gtk_widget_show (GTK_WIDGET (window));
+}
+
 void
 nemo_window_view_visible (NemoWindow *window,
 			      NemoView *view)
 {
 	NemoWindowSlot *slot;
-	NemoWindowPane *pane;
-	GList *l, *walk;
 
 	g_return_if_fail (NEMO_IS_WINDOW (window));
 
@@ -957,46 +987,41 @@ nemo_window_view_visible (NemoWindow *window,
 	}
 
 	slot->visible = TRUE;
-	pane = slot->pane;
 
-	if (gtk_widget_get_visible (GTK_WIDGET (pane))) {
+	if (gtk_widget_get_visible (GTK_WIDGET (slot->pane))) {
 		return;
 	}
 
-	/* Look for other non-visible slots */
-	for (l = pane->slots; l != NULL; l = l->next) {
-		slot = l->data;
+	/* Don't wait for the other tabs, one of them can take forever */
+	show_window_and_panes (window);
+}
 
-		if (!slot->visible) {
-			return;
-		}
+static gboolean
+show_window_timeout_cb (gpointer user_data)
+{
+	NemoWindow *window = user_data;
+
+	window->details->show_timeout_id = 0;
+
+	if (nemo_window_get_active_slot (window) != NULL) {
+		show_window_and_panes (window);
 	}
 
-	/* None, this pane is visible */
-	gtk_widget_show (GTK_WIDGET (pane));
+	return G_SOURCE_REMOVE;
+}
 
-	/* Look for other non-visible panes */
-	for (walk = window->details->panes; walk; walk = walk->next) {
-		pane = walk->data;
-
-		if (!gtk_widget_get_visible (GTK_WIDGET (pane))) {
-			return;
-		}
-
-		for (l = pane->slots; l != NULL; l = l->next) {
-			slot = l->data;
-
-			nemo_window_slot_update_title (slot);
-			nemo_window_slot_update_icon (slot);
-		}
+/* A new window stays hidden until one of its tabs has something to show. Don't
+ * leave the user without any window if that takes long. */
+void
+nemo_window_queue_show (NemoWindow *window)
+{
+	if (window->details->show_timeout_id == 0 &&
+	    !gtk_widget_get_visible (GTK_WIDGET (window)) &&
+	    !NEMO_IS_DESKTOP_WINDOW (window)) {
+		window->details->show_timeout_id = g_timeout_add (SHOW_WINDOW_DELAY,
+								  show_window_timeout_cb,
+								  window);
 	}
-
-	if (!aronnax_picker_keeps_focus (GTK_WINDOW (window))) {
-		nemo_window_pane_grab_focus (window->details->active_pane);
-	}
-
-	/* All slots and panes visible, show window */
-	gtk_widget_show (GTK_WIDGET (window));
 }
 
 static gboolean
@@ -2283,14 +2308,14 @@ nemo_window_init (NemoWindow *window)
 	/* Set initial window title */
 	gtk_window_set_title (GTK_WINDOW (window), "Aronnax");
 
-    g_signal_connect_swapped (nemo_preferences,
-				  "changed::" NEMO_PREFERENCES_SHOW_IMAGE_FILE_THUMBNAILS,
-				  G_CALLBACK(nemo_window_sync_thumbnail_action),
-				  window);
-    g_signal_connect_swapped (nemo_preferences,
-				  "changed::" NEMO_PREFERENCES_INHERIT_SHOW_THUMBNAILS,
-				  G_CALLBACK(nemo_window_sync_thumbnail_action),
-				  window);
+    g_signal_connect_object (nemo_preferences,
+				 "changed::" NEMO_PREFERENCES_SHOW_IMAGE_FILE_THUMBNAILS,
+				 G_CALLBACK(nemo_window_sync_thumbnail_action),
+				 window, G_CONNECT_SWAPPED);
+    g_signal_connect_object (nemo_preferences,
+				 "changed::" NEMO_PREFERENCES_INHERIT_SHOW_THUMBNAILS,
+				 G_CALLBACK(nemo_window_sync_thumbnail_action),
+				 window, G_CONNECT_SWAPPED);
 }
 
 static NemoIconInfo *
@@ -2384,6 +2409,27 @@ collect_pane_saved_tab_uris (NemoWindowPane *pane, gint *active_index_out)
 	return (char **) g_ptr_array_free (arr, FALSE);
 }
 
+static void
+forget_session_state (void)
+{
+	static const char *keys[] = {
+		NEMO_WINDOW_STATE_SAVED_SPLIT_VIEW,
+		NEMO_WINDOW_STATE_SAVED_TABS_LEFT,
+		NEMO_WINDOW_STATE_SAVED_TABS_RIGHT,
+		NEMO_WINDOW_STATE_SAVED_ACTIVE_TAB_LEFT,
+		NEMO_WINDOW_STATE_SAVED_ACTIVE_TAB_RIGHT
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS (keys); i++) {
+		g_autoptr(GVariant) saved = g_settings_get_user_value (nemo_window_state, keys[i]);
+
+		if (saved != NULL) {
+			g_settings_reset (nemo_window_state, keys[i]);
+		}
+	}
+}
+
 void
 nemo_window_save_session_state (NemoWindow *window)
 {
@@ -2402,6 +2448,12 @@ nemo_window_save_session_state (NemoWindow *window)
 
 	/* Do not store session state for the desktop window or file pickers */
 	if (nemo_window_is_desktop (window) || aronnax_picker_is_picker_window (GTK_WINDOW (window))) {
+		return;
+	}
+
+	/* Don't keep a record of visited folders nobody asked for */
+	if (!g_settings_get_boolean (nemo_preferences, NEMO_PREFERENCES_RESTORE_TABS_ON_STARTUP)) {
+		forget_session_state ();
 		return;
 	}
 
@@ -2903,7 +2955,8 @@ nemo_window_split_view_on (NemoWindow *window)
 	old_active_slot = nemo_window_get_active_slot (window);
 	slot = create_extra_pane (window);
 
-    location = window->details->secondary_pane_last_location;
+    /* Takes over the reference, as opening the location forgets it anyway */
+    location = g_steal_pointer (&window->details->secondary_pane_last_location);
 
 	if (location == NULL && old_active_slot != NULL) {
 		location = nemo_window_slot_get_location (old_active_slot);
@@ -2940,6 +2993,13 @@ nemo_window_split_view_off (NemoWindow *window)
 		if (pane != active_pane) {
             g_clear_object (&window->details->secondary_pane_last_location);
             window->details->secondary_pane_last_location = nemo_window_slot_get_location (pane->active_slot);
+
+            /* The results are gone with the pane */
+            if (window->details->secondary_pane_last_location != NULL &&
+                g_file_has_uri_scheme (window->details->secondary_pane_last_location, "x-nemo-search")) {
+                g_clear_object (&window->details->secondary_pane_last_location);
+            }
+
 			nemo_window_close_pane (window, pane);
 		}
 	}
