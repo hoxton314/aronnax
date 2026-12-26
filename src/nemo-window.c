@@ -80,6 +80,9 @@
 
 #define MAX_TITLE_LENGTH 180
 
+/* How long a new window waits for one of its tabs to load before it's shown, in ms */
+#define SHOW_WINDOW_DELAY 1000
+
 /* Forward and back buttons on the mouse */
 static gboolean mouse_extra_buttons = TRUE;
 static guint mouse_forward_button = 9;
@@ -884,6 +887,8 @@ nemo_window_destroy (GtkWidget *object)
 
 	DEBUG ("Destroying window");
 
+	g_clear_handle_id (&window->details->show_timeout_id, g_source_remove);
+
 	/* close the sidebar first */
 	nemo_window_tear_down_sidebar (window);
 
@@ -936,13 +941,42 @@ nemo_window_finalize (GObject *object)
 	G_OBJECT_CLASS (nemo_window_parent_class)->finalize (object);
 }
 
+static void
+show_window_and_panes (NemoWindow *window)
+{
+	NemoWindowSlot *slot;
+	NemoWindowPane *pane;
+	GList *l, *walk;
+
+	g_clear_handle_id (&window->details->show_timeout_id, g_source_remove);
+
+	for (walk = window->details->panes; walk; walk = walk->next) {
+		pane = walk->data;
+
+		gtk_widget_show (GTK_WIDGET (pane));
+
+		for (l = pane->slots; l != NULL; l = l->next) {
+			slot = l->data;
+
+			if (slot->visible) {
+				nemo_window_slot_update_title (slot);
+				nemo_window_slot_update_icon (slot);
+			}
+		}
+	}
+
+	if (!aronnax_picker_keeps_focus (GTK_WINDOW (window))) {
+		nemo_window_pane_grab_focus (window->details->active_pane);
+	}
+
+	gtk_widget_show (GTK_WIDGET (window));
+}
+
 void
 nemo_window_view_visible (NemoWindow *window,
 			      NemoView *view)
 {
 	NemoWindowSlot *slot;
-	NemoWindowPane *pane;
-	GList *l, *walk;
 
 	g_return_if_fail (NEMO_IS_WINDOW (window));
 
@@ -953,46 +987,41 @@ nemo_window_view_visible (NemoWindow *window,
 	}
 
 	slot->visible = TRUE;
-	pane = slot->pane;
 
-	if (gtk_widget_get_visible (GTK_WIDGET (pane))) {
+	if (gtk_widget_get_visible (GTK_WIDGET (slot->pane))) {
 		return;
 	}
 
-	/* Look for other non-visible slots */
-	for (l = pane->slots; l != NULL; l = l->next) {
-		slot = l->data;
+	/* Don't wait for the other tabs, one of them can take forever */
+	show_window_and_panes (window);
+}
 
-		if (!slot->visible) {
-			return;
-		}
+static gboolean
+show_window_timeout_cb (gpointer user_data)
+{
+	NemoWindow *window = user_data;
+
+	window->details->show_timeout_id = 0;
+
+	if (nemo_window_get_active_slot (window) != NULL) {
+		show_window_and_panes (window);
 	}
 
-	/* None, this pane is visible */
-	gtk_widget_show (GTK_WIDGET (pane));
+	return G_SOURCE_REMOVE;
+}
 
-	/* Look for other non-visible panes */
-	for (walk = window->details->panes; walk; walk = walk->next) {
-		pane = walk->data;
-
-		if (!gtk_widget_get_visible (GTK_WIDGET (pane))) {
-			return;
-		}
-
-		for (l = pane->slots; l != NULL; l = l->next) {
-			slot = l->data;
-
-			nemo_window_slot_update_title (slot);
-			nemo_window_slot_update_icon (slot);
-		}
+/* A new window stays hidden until one of its tabs has something to show. Don't
+ * leave the user without any window if that takes long. */
+void
+nemo_window_queue_show (NemoWindow *window)
+{
+	if (window->details->show_timeout_id == 0 &&
+	    !gtk_widget_get_visible (GTK_WIDGET (window)) &&
+	    !NEMO_IS_DESKTOP_WINDOW (window)) {
+		window->details->show_timeout_id = g_timeout_add (SHOW_WINDOW_DELAY,
+								  show_window_timeout_cb,
+								  window);
 	}
-
-	if (!aronnax_picker_keeps_focus (GTK_WINDOW (window))) {
-		nemo_window_pane_grab_focus (window->details->active_pane);
-	}
-
-	/* All slots and panes visible, show window */
-	gtk_widget_show (GTK_WIDGET (window));
 }
 
 static gboolean

@@ -104,6 +104,7 @@ struct NemoWindowDetails
         gboolean show_preview_pane;
         gboolean preview_pane_width_set;
         guint preview_pane_width_save_id;
+        guint show_timeout_id;
 
         gboolean disable_chrome;
 

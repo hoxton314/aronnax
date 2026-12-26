@@ -1306,7 +1306,7 @@ nemo_window_pane_close_slot (NemoWindowPane *pane,
 void
 nemo_window_pane_grab_focus (NemoWindowPane *pane)
 {
-	if (NEMO_IS_WINDOW_PANE (pane) && pane->active_slot) {
+	if (NEMO_IS_WINDOW_PANE (pane) && pane->active_slot && pane->active_slot->content_view) {
 		nemo_view_grab_focus (pane->active_slot->content_view);
 	}
 }
