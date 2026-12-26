@@ -3976,7 +3976,8 @@ nemo_file_get_boolean_metadata (NemoFile *file,
 	} else if (g_ascii_strcasecmp (result_as_string, "false") == 0) {
 		result = FALSE;
 	} else {
-		g_error ("boolean metadata with value other than true or false");
+		g_warning ("Metadata %s of %s is neither true nor false: %s",
+			   key, nemo_file_peek_name (file), result_as_string);
 		result = default_metadata;
 	}
 
