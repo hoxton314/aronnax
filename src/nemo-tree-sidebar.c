@@ -33,7 +33,9 @@
 
 #include "nemo-tree-sidebar.h"
 
+#include "aronnax-picker.h"
 #include "nemo-actions.h"
+#include "nemo-mime-actions.h"
 #include "nemo-tree-sidebar-model.h"
 #include "nemo-properties-window.h"
 #include "nemo-window-slot.h"
@@ -46,7 +48,6 @@
 #include <libnemo-private/nemo-file-utilities.h>
 #include <libnemo-private/nemo-global-preferences.h>
 #include <libnemo-private/nemo-icon-names.h>
-#include <libnemo-private/nemo-program-choosing.h>
 #include <libnemo-private/nemo-tree-view-drag-dest.h>
 #include <libnemo-private/nemo-module.h>
 #include <libnemo-private/nemo-action-manager.h>
@@ -81,6 +82,7 @@ struct FMTreeViewDetails {
 
 	NemoFile *activation_file;
 	NemoWindowOpenFlags activation_flags;
+	gboolean activation_opens_files;
 
 	NemoTreeViewDragDest *drag_dest;
 
@@ -340,21 +342,46 @@ sort_model_path_to_file (FMTreeView *view, GtkTreePath *path)
 	return sort_model_iter_to_file (view, &iter);
 }
 
+/* Opens or runs a file the way the main view does, asking before running an
+ * untrusted launcher or an executable text file. */
+static void
+open_file (FMTreeView *view,
+	   NemoWindowSlot *slot,
+	   NemoFile *file)
+{
+	GtkWindow *window = GTK_WINDOW (view->details->window);
+	GList single = { file, NULL, NULL };
+	g_autoptr(GFile) location = NULL;
+	g_autofree char *directory = NULL;
+
+	if (aronnax_picker_handle_activation (window, &single)) {
+		return;
+	}
+
+	location = nemo_file_get_parent_location (file);
+	if (location != NULL) {
+		directory = g_file_get_path (location);
+	}
+
+	nemo_mime_activate_file (window, slot, file, directory,
+				 view->details->activation_flags);
+}
+
 static void
 got_activation_uri_callback (NemoFile *file, gpointer callback_data)
 {
-        char *uri, *file_uri;
+        char *uri;
         FMTreeView *view;
-	GdkScreen *screen;
 	GFile *location;
 	NemoWindowSlot *slot;
 	gboolean open_in_same_slot;
 	
         view = FM_TREE_VIEW (callback_data);
 
-	screen = gtk_widget_get_screen (GTK_WIDGET (view->details->tree_widget));
-
         g_assert (file == view->details->activation_file);
+
+	/* Unreffed below, opening it can destroy the view */
+	view->details->activation_file = NULL;
 
 	open_in_same_slot =
 		(view->details->activation_flags &
@@ -364,33 +391,10 @@ got_activation_uri_callback (NemoFile *file, gpointer callback_data)
 	slot = nemo_window_get_active_slot (view->details->window);
 
 	uri = nemo_file_get_activation_uri (file);
-	if (nemo_file_is_launcher (file)) {
-		file_uri = nemo_file_get_uri (file);
-		DEBUG ("Tree sidebar, launching %s", file_uri);
-		nemo_launch_desktop_file (screen, file_uri, NULL, NULL);
-		g_free (file_uri);
-	} else if (uri != NULL
-		   && nemo_file_is_executable (file)
-		   && nemo_file_can_execute (file)
-		   && !nemo_file_is_directory (file)) {	
-		   
-		file_uri = g_filename_from_uri (uri, NULL, NULL);
-
-		/* Non-local executables don't get launched. They act like non-executables. */
-		if (file_uri == NULL) {
-			DEBUG ("Tree sidebar, opening location %s", uri);
-
-			location = g_file_new_for_uri (uri);
-			nemo_window_slot_open_location
-				(slot, location, 
-				 view->details->activation_flags);
-			g_object_unref (location);
-		} else {
-			DEBUG ("Tree sidebar, launching application for %s", file_uri);
-			nemo_launch_application_from_command (screen, file_uri, FALSE, NULL);
-			g_free (file_uri);
-		}
-		   
+	if (view->details->activation_opens_files &&
+	    nemo_file_get_file_type (file) == G_FILE_TYPE_REGULAR) {
+		DEBUG ("Tree sidebar, opening file %s", uri);
+		open_file (view, slot, file);
 	} else if (uri != NULL) {
 		if (!open_in_same_slot ||
 		    view->details->selection_location == NULL ||
@@ -413,8 +417,7 @@ got_activation_uri_callback (NemoFile *file, gpointer callback_data)
 	}
 
 	g_free (uri);
-	nemo_file_unref (view->details->activation_file);
-	view->details->activation_file = NULL;
+	nemo_file_unref (file);
 }
 
 static void
@@ -435,6 +438,16 @@ static void
 row_activated_callback (GtkTreeView *treeview, GtkTreePath *path, 
 			GtkTreeViewColumn *column, FMTreeView *view)
 {
+	NemoFile *file = sort_model_path_to_file (view, path);
+
+	if (file != NULL && nemo_file_get_file_type (file) == G_FILE_TYPE_REGULAR) {
+		fm_tree_view_activate_file (view, file, 0);
+		nemo_file_unref (file);
+		return;
+	}
+
+	nemo_file_unref (file);
+
 	if (gtk_tree_view_row_expanded (view->details->tree_widget, path)) {
 		gtk_tree_view_collapse_row (view->details->tree_widget, path);
 	} else {
@@ -467,6 +480,8 @@ selection_changed_timer_callback(FMTreeView *view)
 		return FALSE;
 	}
 	view->details->activation_flags = 0;
+	/* Only shows a file in its folder */
+	view->details->activation_opens_files = FALSE;
 		
 	attributes = NEMO_FILE_ATTRIBUTE_INFO | NEMO_FILE_ATTRIBUTE_LINK_INFO;
 	nemo_file_call_when_ready (view->details->activation_file, attributes,
@@ -891,6 +906,7 @@ fm_tree_view_activate_file (FMTreeView *view,
 
 	view->details->activation_file = nemo_file_ref (file);
 	view->details->activation_flags = flags;
+	view->details->activation_opens_files = TRUE;
 		
 	attributes = NEMO_FILE_ATTRIBUTE_INFO | NEMO_FILE_ATTRIBUTE_LINK_INFO;
 	nemo_file_call_when_ready (view->details->activation_file, attributes,
