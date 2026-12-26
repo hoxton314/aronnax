@@ -4147,7 +4147,7 @@ query_tooltip_callback (GtkWidget *widget,
             return FALSE;
         }
 
-        g_autofree gchar *tooltip_markup = NULL;
+        g_autofree gchar *tooltip_text = NULL;
 
         if (can_eject && icon_size == EJECT_ICON_SIZE_HOVERED) {
             g_autoptr(GMount) mount = NULL;
@@ -4170,9 +4170,9 @@ query_tooltip_callback (GtkWidget *widget,
                                      &can_unmount_device, &can_eject_device);
 
             if (can_eject_device) {
-                tooltip_markup = g_strdup (_("Eject"));
+                tooltip_text = g_strdup (_("Eject"));
             } else if (can_unmount_device) {
-                tooltip_markup = g_strdup (_("Unmount"));
+                tooltip_text = g_strdup (_("Unmount"));
             }
         } else {
             NemoPlacesSidebar *sidebar = NEMO_PLACES_SIDEBAR (user_data);
@@ -4190,11 +4190,11 @@ query_tooltip_callback (GtkWidget *widget,
 
             gtk_tree_model_get (model,
                                 &iter,
-                                PLACES_SIDEBAR_COLUMN_TOOLTIP, &tooltip_markup,
+                                PLACES_SIDEBAR_COLUMN_TOOLTIP, &tooltip_text,
                                 -1);
         }
 
-        gtk_tooltip_set_markup (tooltip, tooltip_markup);
+        gtk_tooltip_set_text (tooltip, tooltip_text);
         gtk_tree_view_set_tooltip_cell (GTK_TREE_VIEW (widget), tooltip, path, NULL, NULL);
 
         gtk_tree_path_free (path);
