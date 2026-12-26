@@ -1359,6 +1359,7 @@ nemo_directory_notify_files_moved (GList *file_pairs)
 						 file);
 			collect_parent_directories (parent_directories,
 						    new_directory);
+			unref_list = g_list_prepend (unref_list, file);
 		}
 
 		/* Update any directory objects that are affected. */
