@@ -40,6 +40,10 @@ static const char *conflict_name;
 static const char *error_answer;
 static gboolean replace_after_rename;
 static int n_conflicts;
+/* Shell commands run by a program that uses the files at the same time */
+static const char *during_sync;
+static const char *during_dialog;
+static char *sh (const char *command);
 static int n_errors;
 
 static gboolean
@@ -52,6 +56,9 @@ test_send_to_mainloop (GIOSchedulerJob *job,
         ConflictDialogData *data = user_data;
 
         g_assert_cmpint (++n_conflicts, <, 20);
+        if (during_dialog != NULL) {
+            g_free (sh (during_dialog));
+        }
         data->resp_data->id = conflict_answer;
         data->resp_data->new_name = g_strdup (conflict_name);
         /* A refused name is asked for again */
@@ -90,6 +97,9 @@ test_syncfs (int fd)
     g_autoptr (GDir) unsynced = g_dir_open (dir, 0, NULL);
 
     n_syncs++;
+    if (during_sync != NULL) {
+        g_free (sh (during_sync));
+    }
     while (g_dir_read_name (unsynced) != NULL) {
         n_unsynced++;
     }
@@ -236,6 +246,7 @@ start (const char *setup)
     error_answer = SKIP;
     n_conflicts = n_errors = 0;
     sync_errno = n_syncs = n_unsynced = fsync_errno = 0;
+    during_sync = during_dialog = NULL;
     nemo_file_undo_manager_set_action (NULL);
 }
 
@@ -634,6 +645,47 @@ test_move_syncs_before_removing (void)
 }
 
 static void
+test_move_keeps_changed_sources (void)
+{
+    g_autofree char *other = other_filesystem ();
+    g_autofree char *command = NULL;
+    g_autofree char *kept = NULL;
+
+    if (other == NULL) {
+        g_test_skip ("No second filesystem");
+        return;
+    }
+
+    /* Changed or replaced, also with the same size, before they are removed */
+    start ("mkdir -p src/D/sub; for i in 1 2 3 4; do echo orig > src/D/sub/$i; done; echo x > src/D/x");
+    during_sync = "echo more >> src/D/sub/1; echo ORIG > src/D/sub/2; cp -p src/D/sub/3 src/n; mv src/n src/D/sub/3";
+    nemo_file_operations_move (files ("src/D", NULL), NULL, folder (other), NULL, NULL, NULL);
+    run_operations ();
+    assert_tree ("src", "D D/sub D/sub/1 D/sub/2 D/sub/3");
+    assert_contents ("src/D/sub/1", "orig\nmore\n");
+    assert_contents ("src/D/sub/2", "ORIG\n");
+    /* One for each, none for the folders */
+    g_assert_cmpint (n_errors, ==, 3);
+
+    /* What was copied before a dialog doesn't wait for the answer */
+    command = g_strdup_printf ("rm -rf '%s/D'; mkdir -p '%s/D' src/D; for i in 1 2 3 4 5 6; do echo $i > src/D/$i; "
+                               "echo old > '%s/D/'$i; done; echo n > src/n; echo old > '%s/n'", other, other, other, other);
+    start (command);
+    during_dialog = "ls src/D | wc -l >> left";
+    nemo_file_operations_move (files ("src/D", "src/n", NULL), NULL, folder (other), NULL, NULL, NULL);
+    run_operations ();
+    /* The merge, then each of the files with one less */
+    kept = sh ("grep -v 6 left | tr '\\n' ' '");
+    g_assert_cmpstr (kept, ==, "5 4 3 2 1");
+    assert_tree ("src", "");
+    g_assert_cmpint (n_errors, ==, 0);
+
+    g_free (command);
+    command = g_strdup_printf ("rm -rf '%s'", other);
+    g_free (sh (command));
+}
+
+static void
 test_undo_after_skip (void)
 {
     g_autoptr (GFile) dir = file ("dst");
@@ -860,6 +912,7 @@ main (int argc, char *argv[])
     g_test_add_func ("/file-operations/undo-move-across-filesystems", test_undo_move_across_filesystems);
     g_test_add_func ("/file-operations/move-syncs-before-removing", test_move_syncs_before_removing);
     g_test_add_func ("/file-operations/undo-redo-create", test_undo_redo_create);
+    g_test_add_func ("/file-operations/move-keeps-changed-sources", test_move_keeps_changed_sources);
     g_test_add_func ("/file-operations/undo-after-skip", test_undo_after_skip);
     g_test_add_func ("/file-operations/undo-permissions", test_undo_permissions);
     g_test_add_func ("/file-operations/copy-file-with-name", test_copy_file_with_name);
