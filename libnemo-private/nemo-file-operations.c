@@ -7464,6 +7464,7 @@ create_job (GIOSchedulerJob *io_job,
 
 				g_free (filename2);
 				g_free (suffix);
+				g_free (filename_base);
 			}
 
 			if (make_file_name_valid_for_dest_fs (new_filename, dest_fs_type)) {
@@ -7507,6 +7508,7 @@ create_job (GIOSchedulerJob *io_job,
 			}
 			g_free (filename2);
 			g_free (suffix);
+			g_free (filename_base);
 			g_error_free (error);
 			goto retry;
 		}

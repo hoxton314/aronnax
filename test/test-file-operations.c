@@ -157,6 +157,24 @@ file (const char *path)
     return g_file_new_build_filename (scratch, path, NULL);
 }
 
+/* Arguments of the operations, freed by the next start() */
+static GSList *arguments;
+
+static GFile *
+folder (const char *path)
+{
+    GFile *location = g_path_is_absolute (path) ? g_file_new_for_path (path) : file (path);
+
+    arguments = g_slist_prepend (arguments, g_list_prepend (NULL, location));
+    return location;
+}
+
+static void
+free_file_list (gpointer list)
+{
+    g_list_free_full (list, g_object_unref);
+}
+
 static GList *
 files (const char *first, ...)
 {
@@ -169,6 +187,7 @@ files (const char *first, ...)
         list = g_list_append (list, file (path));
     }
     va_end (args);
+    arguments = g_slist_prepend (arguments, list);
     return list;
 }
 
@@ -196,6 +215,7 @@ assert_contents (const char *path, const char *expected)
 static void
 start (const char *setup)
 {
+    g_slist_free_full (g_steal_pointer (&arguments), free_file_list);
     g_free (sh ("chmod -R u+rwx . && rm -rf ./* .Trash* && mkdir src dst"));
     g_free (sh (setup));
     conflict_answer = CONFLICT_RESPONSE_REPLACE;
@@ -215,7 +235,7 @@ test_replace_folder_keeps_link_target (void)
     for (i = 0; i < 2; i++) {
         start ("echo f > src/x; mkdir -p dst/x/sub real; echo precious > real/precious; "
                "ln -s ../../real dst/x/link; echo old > dst/x/sub/old");
-        (i == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/x", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        (i == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/x", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
         run_operations ();
         assert_contents ("real/precious", "precious\n");
         assert_contents ("dst/x", "f\n");
@@ -233,7 +253,7 @@ test_rename_to_path (void)
         start ("echo new > src/f; mkdir dst/sub; echo old > dst/f");
         conflict_answer = CONFLICT_RESPONSE_RENAME;
         conflict_name = names[i / 2];
-        (i % 2 == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/f", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        (i % 2 == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
         run_operations ();
         /* Asked again, and skipped */
         g_assert_cmpint (n_conflicts, ==, 2);
@@ -250,7 +270,7 @@ test_replace_parent_of_source (void)
     conflict_answer = CONFLICT_RESPONSE_RENAME;
     conflict_name = "A";
     replace_after_rename = TRUE;
-    nemo_file_operations_copy (files ("dst/A/f", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_copy (files ("dst/A/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
     assert_contents ("dst/A/f", "f\n");
 }
@@ -318,7 +338,7 @@ test_failed_copy (void)
 
         start (setup);
         limit_file_size (2 * 1024 * 1024);
-        nemo_file_operations_copy (files ("src/new", "src/old", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        nemo_file_operations_copy (files ("src/new", "src/old", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
         run_operations ();
         limit_file_size (RLIM_INFINITY);
         g_assert_cmpint (n_errors, ==, 2);
@@ -335,10 +355,10 @@ test_replace_file (void)
     start ("echo new > src/a; chmod 640 src/a; touch -d 2001-02-03 src/a; echo old > dst/a; chmod 600 dst/a; "
            "echo new > src/b; echo target > real; ln -s ../real dst/b; "
            "echo new > src/c; mkdir ro; echo old > ro/c; chmod 555 ro");
-    nemo_file_operations_copy (files ("src/a", "src/b", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_copy (files ("src/a", "src/b", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
     g_assert_cmpint (n_errors, ==, 0);
-    nemo_file_operations_copy (files ("src/c", NULL), NULL, file ("ro"), NULL, NULL, NULL);
+    nemo_file_operations_copy (files ("src/c", NULL), NULL, folder ("ro"), NULL, NULL, NULL);
     run_operations ();
     g_assert_cmpint (n_errors, ==, 1);
     assert_tree ("dst", "a b");
@@ -363,7 +383,7 @@ test_cancelled_copy (void)
         if (i == 0) {
             g_free (sh ("rm dst/big"));
         }
-        nemo_file_operations_copy (files ("src/big", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        nemo_file_operations_copy (files ("src/big", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
         info = g_object_ref (nemo_progress_info_manager_get_all_infos (NEMO_PROGRESS_INFO_MANAGER (progress_manager))->data);
         /* Wait for the temporary file */
         while (TRUE) {
@@ -391,7 +411,7 @@ test_merge_into_linked_folder (void)
 
     for (i = 0; i < 2; i++) {
         start ("mkdir -p src/foo real; echo new > src/foo/new; echo old > real/old; ln -s ../real dst/foo");
-        (i == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/foo", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        (i == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/foo", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
         run_operations ();
         g_assert_cmpint (n_conflicts, ==, 1);
         assert_tree ("dst", "foo@");
@@ -400,7 +420,7 @@ test_merge_into_linked_folder (void)
 
         /* A link back into the source */
         start ("mkdir -p src/foo/sub; echo new > src/foo/new; ln -s ../src/foo/sub dst/foo");
-        (i == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/foo", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        (i == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/foo", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
         run_operations ();
         g_assert_cmpint (n_errors, ==, 1);
         assert_tree ("dst", "foo@");
@@ -414,7 +434,7 @@ test_undo_redo_copy (void)
     g_autofree char *trashed = NULL;
 
     start ("mkdir -p src/foo/sub; echo a > src/foo/a; echo b > src/foo/sub/b; echo c > src/c");
-    nemo_file_operations_copy (files ("src/foo", "src/c", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_copy (files ("src/foo", "src/c", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
     assert_tree ("dst", "c foo foo/a foo/sub foo/sub/b");
     g_free (sh ("echo edited > dst/c"));
@@ -430,7 +450,7 @@ test_undo_redo_copy (void)
 
     /* Only what was added to an existing folder is taken out again */
     start ("mkdir -p src/foo/sub dst/foo; echo a > src/foo/a; echo b > src/foo/sub/b; echo x > dst/foo/x");
-    nemo_file_operations_copy (files ("src/foo", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_copy (files ("src/foo", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
     assert_tree ("dst", "foo foo/a foo/sub foo/sub/b foo/x");
     undo ();
@@ -455,7 +475,7 @@ static void
 test_undo_redo_link (void)
 {
     start ("echo a > src/a; mkdir src/b");
-    nemo_file_operations_link (files ("src/a", "src/b", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_link (files ("src/a", "src/b", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
     assert_tree ("dst", "a@ b@");
     undo ();
@@ -473,7 +493,7 @@ test_undo_redo_move (void)
     /* Merged into an existing folder, from which it is taken apart again */
     start ("mkdir -p src/foo/sub/new dst/foo/sub; chmod 700 src/foo; chmod 750 src/foo/sub; echo a > src/foo/a; "
            "echo b > src/foo/sub/b; echo n > src/foo/sub/new/n; echo x > dst/foo/x");
-    nemo_file_operations_move (files ("src/foo", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_move (files ("src/foo", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
     assert_tree ("src", "");
     assert_tree ("dst", "foo foo/a foo/sub foo/sub/b foo/sub/new foo/sub/new/n foo/x");
@@ -489,7 +509,7 @@ test_undo_redo_move (void)
     /* From different folders, one of them renamed on the way */
     start ("mkdir src/A src/B; echo 1 > src/A/one; echo 2 > src/B/two; echo 3 > src/B/three; echo old > dst/two");
     conflict_answer = CONFLICT_RESPONSE_AUTO_RENAME;
-    nemo_file_operations_move (files ("src/A/one", "src/B/two", "src/B/three", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_move (files ("src/A/one", "src/B/two", "src/B/three", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
     assert_tree ("dst", "one three two two (copy)");
     undo ();
@@ -513,7 +533,7 @@ test_undo_move_across_filesystems (void)
     }
 
     start ("mkdir -p src/foo/sub src/B; echo a > src/foo/a; echo b > src/foo/sub/b; ln -s a src/foo/link; echo c > src/B/c");
-    nemo_file_operations_move (files ("src/foo", "src/B/c", NULL), NULL, g_file_new_for_path (other), NULL, NULL, NULL);
+    nemo_file_operations_move (files ("src/foo", "src/B/c", NULL), NULL, folder (other), NULL, NULL, NULL);
     run_operations ();
     assert_tree ("src", "B");
     assert_tree (other, "c foo foo/a foo/link@ foo/sub foo/sub/b");
@@ -542,7 +562,7 @@ test_move_syncs_before_removing (void)
 
     start ("for i in 1 2 3 4 5; do echo $i > src/$i; done");
     nemo_file_operations_move (files ("src/1", "src/2", "src/3", "src/4", "src/5", NULL), NULL,
-                               g_file_new_for_path (other), NULL, NULL, NULL);
+                               folder (other), NULL, NULL, NULL);
     run_operations ();
     /* All were still there for the only sync */
     g_assert_cmpint (n_syncs, ==, 1);
@@ -554,7 +574,7 @@ test_move_syncs_before_removing (void)
     start ("mkdir src/foo; echo 1 > src/foo/1; echo 6 > src/6");
     nemo_file_undo_manager_set_action (NULL);
     sync_errno = EIO;
-    nemo_file_operations_move (files ("src/foo", "src/6", NULL), NULL, g_file_new_for_path (other), NULL, NULL, NULL);
+    nemo_file_operations_move (files ("src/foo", "src/6", NULL), NULL, folder (other), NULL, NULL, NULL);
     run_operations ();
     g_assert_cmpint (n_errors, ==, 1);
     assert_tree ("src", "6 foo foo/1");
@@ -562,7 +582,7 @@ test_move_syncs_before_removing (void)
 
     /* Sources that can't be removed */
     start ("mkdir -p src/ro/sub; echo 1 > src/ro/sub/r; echo 2 > src/ro/s; chmod 555 src/ro/sub");
-    nemo_file_operations_move (files ("src/ro", NULL), NULL, g_file_new_for_path (other), NULL, NULL, NULL);
+    nemo_file_operations_move (files ("src/ro", NULL), NULL, folder (other), NULL, NULL, NULL);
     run_operations ();
     g_assert_cmpint (n_errors, ==, 1);
     assert_tree ("src", "ro ro/sub ro/sub/r");
@@ -579,14 +599,14 @@ test_undo_after_skip (void)
 
     /* Nothing done, so the previous action stays */
     start ("echo 1 > src/f; echo 2 > dst/f; echo 3 > src/g; mkdir ro; chmod 555 ro");
-    nemo_file_operations_move (files ("src/g", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_move (files ("src/g", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
     conflict_answer = CONFLICT_RESPONSE_SKIP;
-    nemo_file_operations_move (files ("src/f", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_move (files ("src/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
-    nemo_file_operations_copy (files ("src/f", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_copy (files ("src/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
-    nemo_file_operations_link (files ("src/f", NULL), NULL, file ("ro"), NULL, NULL, NULL);
+    nemo_file_operations_link (files ("src/f", NULL), NULL, folder ("ro"), NULL, NULL, NULL);
     run_operations ();
     g_free (sh ("chmod 555 dst"));
     nemo_file_operations_new_folder (NULL, NULL, uri, NULL, NULL);
@@ -599,7 +619,7 @@ test_undo_after_skip (void)
 
     /* A redo that skips must not lead to undoing something else */
     start ("echo 1 > src/f");
-    nemo_file_operations_copy (files ("src/f", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_copy (files ("src/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
     undo ();
     g_free (sh ("echo other > dst/f"));
@@ -610,10 +630,10 @@ test_undo_after_skip (void)
 
     /* An undo doesn't keep the next operation from being undoable */
     start ("echo 1 > src/f");
-    nemo_file_operations_link (files ("src/f", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_link (files ("src/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
     undo ();
-    nemo_file_operations_move (files ("src/f", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    nemo_file_operations_move (files ("src/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
     run_operations ();
     undo ();
     assert_tree ("src", "f");
@@ -725,7 +745,7 @@ test_progress_is_complete (void)
         NemoProgressInfo *info;
 
         start (setups[i]);
-        nemo_file_operations_copy (files ("src/a", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        nemo_file_operations_copy (files ("src/a", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
         info = g_object_ref (nemo_progress_info_manager_get_all_infos (NEMO_PROGRESS_INFO_MANAGER (progress_manager))->data);
         run_operations ();
         g_assert_cmpint (n_errors, ==, i);
@@ -806,6 +826,8 @@ main (int argc, char *argv[])
     g_test_add_func ("/file-operations/trash-keeps-similar-favorites", test_trash_keeps_similar_favorites);
 
     result = g_test_run ();
+    nemo_file_undo_manager_set_action (NULL);
+    g_slist_free_full (arguments, free_file_list);
     if (system (cleanup) != 0) {
         g_printerr ("Could not remove %s\n", top);
     }
