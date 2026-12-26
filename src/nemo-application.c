@@ -30,6 +30,7 @@
 
 #include "nemo-application.h"
 
+#include "aronnax-picker.h"
 #include "aronnax-portal.h"
 #include "nemo-desktop-window.h"
 
@@ -562,8 +563,8 @@ nemo_application_quit (NemoApplication *self)
 				continue;
 			}
 
-			/* Avoid saving the desktop window */
-			if (NEMO_IS_DESKTOP_WINDOW (w)) {
+			/* Avoid saving the desktop window or a file picker */
+			if (NEMO_IS_DESKTOP_WINDOW (w) || aronnax_picker_is_picker_window (w)) {
 				continue;
 			}
 

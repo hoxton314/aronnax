@@ -28,6 +28,7 @@
 #include <config.h>
 #include "nemo-window-manage-views.h"
 
+#include "aronnax-picker.h"
 #include "nemo-actions.h"
 #include "nemo-application.h"
 #include "nemo-floating-bar.h"
@@ -474,6 +475,10 @@ nemo_window_slot_open_location_full (NemoWindowSlot *slot,
 			flags ^= NEMO_WINDOW_OPEN_FLAG_NEW_TAB;
 			flags |= NEMO_WINDOW_OPEN_FLAG_NEW_WINDOW;
 		}
+	} else if (aronnax_picker_is_picker_window (GTK_WINDOW (window))) {
+		/* A picker navigates in place, whatever the preference says. */
+		use_same = TRUE;
+		flags &= ~NEMO_WINDOW_OPEN_FLAG_CLOSE_BEHIND;
 	} else {
 		use_same |= g_settings_get_boolean (nemo_preferences, NEMO_PREFERENCES_ALWAYS_USE_BROWSER);
 	}

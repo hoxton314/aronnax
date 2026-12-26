@@ -2400,8 +2400,8 @@ nemo_window_save_session_state (NemoWindow *window)
 
 	g_return_if_fail (NEMO_IS_WINDOW (window));
 
-	/* Do not store session state for the desktop window */
-	if (nemo_window_is_desktop (window)) {
+	/* Do not store session state for the desktop window or file pickers */
+	if (nemo_window_is_desktop (window) || aronnax_picker_is_picker_window (GTK_WINDOW (window))) {
 		return;
 	}
 

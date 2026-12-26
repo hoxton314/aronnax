@@ -25,6 +25,7 @@
 #include <config.h>
 
 #include "nemo-main-application.h"
+#include "aronnax-picker.h"
 #include "aronnax-portal.h"
 
 #if ENABLE_EMPTY_VIEW
@@ -328,7 +329,9 @@ mount_removed_callback (GVolumeMonitor *monitor,
 		slot = node->data;
 
 		if (slot != force_no_close_slot) {
-            if (g_settings_get_boolean (nemo_preferences, NEMO_PREFERENCES_CLOSE_DEVICE_VIEW_ON_EJECT))
+            /* Closing a picker's last tab would cancel the app's request. */
+            if (g_settings_get_boolean (nemo_preferences, NEMO_PREFERENCES_CLOSE_DEVICE_VIEW_ON_EJECT) &&
+                !aronnax_picker_is_picker_window (GTK_WINDOW (nemo_window_slot_get_window (slot))))
                 nemo_window_pane_close_slot (slot->pane, slot);
             else
                 nemo_window_slot_go_home (slot, FALSE);
@@ -432,7 +435,7 @@ open_tabs_in_existing_window (NemoMainApplication *application,
 
     list_copy = g_list_copy (gtk_application_get_windows (GTK_APPLICATION (&application->parent)));
     for (l = list_copy; l != NULL; l = l->next) {
-        if (NEMO_IS_WINDOW (l->data)) {
+        if (NEMO_IS_WINDOW (l->data) && !aronnax_picker_is_picker_window (l->data)) {
             NemoWindow *window;
 
             window = NEMO_WINDOW (l->data);
@@ -571,7 +574,8 @@ find_existing_slot_for_location (NemoApplication *application,
 		NemoWindow *window;
 		GList *p;
 
-		if (!NEMO_IS_WINDOW (l->data)) {
+		/* "Show in folder" must not take over another app's file picker. */
+		if (!NEMO_IS_WINDOW (l->data) || aronnax_picker_is_picker_window (l->data)) {
 			continue;
 		}
 
