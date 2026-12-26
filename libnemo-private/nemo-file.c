@@ -8196,14 +8196,23 @@ nemo_file_emit_changed (NemoFile *file)
 	/* Send out a signal. */
 	g_signal_emit (file, signals[CHANGED], 0, file);
 
-	/* Tell link files pointing to this object about the change. */
+	if (file->details->notifying_links) {
+		return;
+	}
+
+	/* Tell link files pointing to this object about the change. Links can
+	 * form a ring (a -> b -> c -> a), so skip the ones already doing this. */
+	nemo_file_ref (file);
+	file->details->notifying_links = TRUE;
 	link_files = get_link_files (file);
 	for (p = link_files; p != NULL; p = p->next) {
-		if (p->data != file) {
+		if (!NEMO_FILE (p->data)->details->notifying_links) {
 			nemo_file_changed (NEMO_FILE (p->data));
 		}
 	}
 	nemo_file_list_free (link_files);
+	file->details->notifying_links = FALSE;
+	nemo_file_unref (file);
 }
 
 /**

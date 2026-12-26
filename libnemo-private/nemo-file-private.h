@@ -206,6 +206,8 @@ struct NemoFileDetails
 	eel_boolean_bit is_symlink                    : 1;
 	eel_boolean_bit is_mountpoint                 : 1;
 	eel_boolean_bit is_hidden                     : 1;
+	/* Set while telling the links to this file that it changed */
+	eel_boolean_bit notifying_links               : 1;
 
     eel_boolean_bit favorite_checked              : 1;
 
