@@ -13,30 +13,81 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Everything runs on Arch, which is what the AUR package is built and used on.
 jobs:
-  build:
+  # Builds the AUR package like a release does, so a broken PKGBUILD shows up here. Checks that
+  # the key files are there, that nothing collides with the nemo package, and that no Nemo names
+  # are left where Aronnax's should be.
+  package:
     runs-on: ubuntu-latest
-    # Arch: matches what the AUR package is built and used on.
     container: archlinux:base-devel
 
     steps:
-      - uses: actions/checkout@v4
+      # Without git in the container, checkout downloads a tarball with no .git, and
+      # stage-release.sh needs `git archive`.
+      - name: Install git
+        run: pacman -Syu --noconfirm --needed git
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install build dependencies
-        run: .github/scripts/install-deps.sh
+        run: |
+          .github/scripts/install-deps.sh
+          pacman -Fy --noconfirm
 
-      # Same configuration as the PKGBUILD.
+      # makepkg refuses to run as root, which the container is, and a "-" in the version.
+      - name: Build and check the AUR package
+        run: |
+          version=$(sed -n "s/^project('aronnax', 'c', version : '\([^']*\)'.*/\1/p" meson.build)
+          version=${version//-/_}
+          useradd -m builder
+          chown -R builder "$GITHUB_WORKSPACE"
+          install -d -o builder /tmp/release
+          runuser -u builder -- git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          runuser -u builder -- .github/scripts/stage-release.sh "$version" /tmp/release
+          runuser -u builder -- .github/scripts/test-pkgbuild.sh /tmp/release "$version"
+
+  # The tests, with memory errors and undefined behaviour made fatal.
+  test:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: .github/scripts/install-deps.sh xorg-server-xvfb
+
       - name: Build
         run: |
-          arch-meson . build -D gtk_layer_shell=true
+          meson setup build --buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false -Dgtk_layer_shell=true
           meson compile -C build
 
-      # Upstream's tests need a display, installed schemas and are disabled in Nemo's own
-      # packaging too, so CI checks the install instead: the key files are there and nothing
-      # collides with the nemo package.
-      - name: Check the install
+      # Leaks are not checked: GTK and fontconfig keep a lot until the process ends.
+      - name: Test
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          GDK_BACKEND: x11
+        run: xvfb-run -a meson test -C build --print-errorlogs
+
+  lint:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install linters
+        run: pacman -Syu --noconfirm --needed actionlint python shellcheck
+
+      - name: Lint
         run: |
-          DESTDIR="$PWD/root" meson install -C build --quiet
-          (cd root && find . \( -type f -o -type l \) | sed 's|^\./||' | sort) > installed.txt
-          pacman -Fy --noconfirm
-          .github/scripts/check-install.sh installed.txt
+          shellcheck .github/scripts/*.sh
+          actionlint .github/workflows/*.yml
+          python -W error -m py_compile action-layout-editor/nemo_action_layout_editor.py
