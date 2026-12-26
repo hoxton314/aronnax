@@ -142,6 +142,7 @@ typedef struct {
 	goffset copied_bytes;
 	int sync_fd;
 	dev_t sync_dev;
+	gint64 last_report_time;
 } CopyMoveJob;
 
 typedef struct {
@@ -5779,6 +5780,23 @@ nemo_file_operations_copy (GList *files,
     add_job_to_job_queue (copy_job, job, job->common.cancellable, job->common.progress, OP_KIND_COPY);
 }
 
+/* For progress reported after each file, returns TRUE if it is time to update
+ * the text again */
+static gboolean
+should_report (CopyMoveJob *job)
+{
+	gint64 now;
+
+	now = g_get_monotonic_time ();
+	if (job->last_report_time != 0 &&
+	    now - job->last_report_time < PROGRESS_UPDATE_THRESHOLD * US_PER_MS) {
+		return FALSE;
+	}
+	job->last_report_time = now;
+
+	return TRUE;
+}
+
 static void
 report_move_progress (CopyMoveJob *move_job, int total, int left)
 {
@@ -5786,13 +5804,16 @@ report_move_progress (CopyMoveJob *move_job, int total, int left)
 
 	job = (CommonJob *)move_job;
 
-	nemo_progress_info_take_status (job->progress,
-					    f (_("Preparing to Move to \"%B\""),
-					       move_job->destination));
+	/* Getting the name of the destination takes a query */
+	if (left == total) {
+		nemo_progress_info_take_status (job->progress,
+						    f (_("Preparing to Move to \"%B\""),
+						       move_job->destination));
+	}
 
     if (nemo_progress_info_get_is_paused (job->progress)) {
         nemo_progress_info_set_details (job->progress, _("Paused"));
-    } else {
+    } else if (should_report (move_job)) {
     	nemo_progress_info_take_details (job->progress,
     					     f (ngettext ("Preparing to move %'d file",
     							  "Preparing to move %'d files",
@@ -6549,14 +6570,18 @@ report_link_progress (CopyMoveJob *link_job, int total, int left)
 
 	job = (CommonJob *)link_job;
 
-	nemo_progress_info_take_status (job->progress,
-					    f (_("Creating links in \"%B\""),
-					       link_job->destination));
+	if (left == total) {
+		nemo_progress_info_take_status (job->progress,
+						    f (_("Creating links in \"%B\""),
+						       link_job->destination));
+	}
 
-	nemo_progress_info_take_details (job->progress,
-					     f (ngettext ("Making link to %'d file",
-							  "Making links to %'d files",
-							  left), left));
+	if (should_report (link_job)) {
+		nemo_progress_info_take_details (job->progress,
+						     f (ngettext ("Making link to %'d file",
+								  "Making links to %'d files",
+								  left), left));
+	}
 
 	nemo_progress_info_set_progress (job->progress, total - left, total);
 }
