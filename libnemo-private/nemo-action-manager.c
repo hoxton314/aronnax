@@ -476,7 +476,6 @@ nemo_action_manager_constructed (GObject *object)
 
     set_up_actions_directories (action_manager);
     monitor_nemo_config_dir (action_manager);
-    reload_actions_layout (action_manager);
     refresh_actions (action_manager, NULL);
 
     g_signal_connect (nemo_plugin_preferences,
@@ -656,6 +655,10 @@ parse_item (ActionsIterData *idata,
         return FALSE;
     }
     uuid = json_reader_get_string_value (reader);
+    if (uuid == NULL) {
+        item_error (reader, &idata->error, path, "Action layout member has an invalid 'uuid'");
+        return FALSE;
+    }
     json_reader_end_member (reader);
 
     DEBUG ("Parsing action layout entry for '%s'.", uuid);
@@ -696,7 +699,7 @@ parse_item (ActionsIterData *idata,
 
     if (json_reader_read_member (reader, "accelerator") && !json_reader_get_null_value (reader)) {
         accelerator = json_reader_get_string_value (reader);
-        if (accelerator[0] == '\0') {
+        if (accelerator != NULL && accelerator[0] == '\0') {
             accelerator = NULL;
         }
     }
@@ -767,6 +770,7 @@ parse_item (ActionsIterData *idata,
                      path,
                      NULL,
                      idata->user_data);
+        g_object_unref (submenu);
 
         if (!json_reader_read_member (reader, "children") || json_reader_get_null_value (reader)) {
             item_error (reader, &idata->error, uuid, "Layout submenu is missing mandatory 'children' field");

@@ -1,5 +1,6 @@
 #include <config.h>
 
+#include <libnemo-private/nemo-action-manager.h>
 #include <libnemo-private/nemo-action.h>
 #include <libnemo-private/nemo-file.h>
 #include <libnemo-private/nemo-global-preferences.h>
@@ -243,6 +244,90 @@ test_locations_and_files (Fixture *f, gconstpointer data)
     g_assert_true (is_visible (f, "Files=.bash*;!.bashrc;", ".bash_profile"));
 }
 
+static void
+test_file_changes (Fixture *f, gconstpointer data)
+{
+    g_autofree gchar *path = g_build_filename (f->dir, "changing.nemo_action", NULL);
+    const gchar *names[] = { "One", "Two", "Two", "Three" };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS (names); i++) {
+        g_autofree gchar *content = g_strdup_printf ("[Nemo Action]\nName=%s\nExec=true\n"
+                                                     "Selection=any\nExtensions=any;\n", names[i]);
+        g_autoptr (NemoAction) action = NULL;
+
+        g_file_set_contents (path, content, -1, NULL);
+        action = nemo_action_new ("changing", path);
+        g_assert_cmpstr (nemo_action_get_orig_label (action), ==, names[i]);
+    }
+
+    g_remove (path);
+    g_assert_null (nemo_action_new ("changing", path));
+}
+
+static void
+count_item (NemoActionManager    *manager,
+            GtkAction            *action,
+            GtkUIManagerItemType  type,
+            const gchar          *path,
+            const gchar          *accelerator,
+            gpointer              user_data)
+{
+    /* Leave out the actions installed on the system */
+    if (type == GTK_UI_MANAGER_MENUITEM && g_strcmp0 (NEMO_ACTION (action)->uuid, "only") == 0) {
+        g_string_append_printf (user_data, "%s:%s:%s ",
+                                nemo_action_get_orig_label (NEMO_ACTION (action)),
+                                path ? path : "-", accelerator ? accelerator : "-");
+    }
+}
+
+/* Runs the layout over a single action, and returns "label:submenu:accelerator " for each menu item. */
+static gchar *
+lay_out (const gchar *layout)
+{
+    g_autofree gchar *actions = nemo_action_manager_get_user_directory_path ();
+    g_autofree gchar *config = g_build_filename (g_get_user_config_dir (), NEMO_APP_NAME, NULL);
+    g_autofree gchar *layout_path = g_build_filename (config, "actions-tree.json", NULL);
+    g_autofree gchar *path = g_build_filename (actions, "only.nemo_action", NULL);
+    g_autoptr (NemoActionManager) manager = NULL;
+    GString *result = g_string_new (NULL);
+
+    g_mkdir_with_parents (actions, 0700);
+    g_mkdir_with_parents (config, 0700);
+    g_file_set_contents (path, "[Nemo Action]\nName=Only\nExec=true\nSelection=any\nExtensions=any;\n", -1, NULL);
+    g_file_set_contents (layout_path, layout, -1, NULL);
+
+    manager = nemo_action_manager_new ();
+    nemo_action_manager_iterate_actions (manager, count_item, result);
+
+    g_remove (path);
+    g_remove (layout_path);
+
+    return g_string_free (result, FALSE);
+}
+
+#define ONLY "\"uuid\": \"only.nemo_action\", \"type\": \"action\""
+
+static void
+test_layout (void)
+{
+    /* The actions installed on the system may be missing dependencies */
+    GLogLevelFlags fatal = g_log_set_always_fatal (G_LOG_FATAL_MASK);
+    g_autofree gchar *good = lay_out ("{\"toplevel\": [{\"uuid\": \"Sub\", \"type\": \"submenu\", \"children\":"
+                                      " [{" ONLY ", \"accelerator\": \"F7\", \"user-label\": \"Mine\"}]}]}");
+    g_autofree gchar *bad_accel = lay_out ("{\"toplevel\": [{" ONLY ", \"accelerator\": 5}]}");
+    g_autofree gchar *bad_uuid = NULL;
+
+    g_assert_cmpstr (good, ==, "Mine:Sub:F7 ");
+    g_assert_cmpstr (bad_accel, ==, "Only:-:- ");
+
+    g_test_expect_message ("Aronnax", G_LOG_LEVEL_CRITICAL, "*invalid 'uuid'*");
+    bad_uuid = lay_out ("{\"toplevel\": [{\"uuid\": 5, \"type\": \"action\"}]}");
+    g_test_assert_expected_messages ();
+    g_assert_cmpstr (bad_uuid, ==, "Only:-:- ");
+    g_log_set_always_fatal (fatal);
+}
+
 #define add(path, func) g_test_add (path, Fixture, NULL, set_up, func, tear_down)
 
 int
@@ -265,6 +350,11 @@ main (int argc, char *argv[])
     add ("/action/condition/gsettings", test_gsettings_condition);
     add ("/action/condition/exec", test_exec_condition);
     add ("/action/locations-and-files", test_locations_and_files);
+    add ("/action/file-changes", test_file_changes);
+    /* This one writes to the config and data directories, which only `meson test` replaces */
+    if (g_getenv ("MESON_TEST_ITERATION") != NULL) {
+        g_test_add_func ("/action/layout", test_layout);
+    }
 
     return g_test_run ();
 }

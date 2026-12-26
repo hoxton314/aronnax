@@ -2227,6 +2227,8 @@ get_visibility (NemoAction *action,
 
                             g_object_unref (drive);
                         }
+
+                        g_object_unref (mount);
                     }
                 }
                 condition_type_show = is_removable;
