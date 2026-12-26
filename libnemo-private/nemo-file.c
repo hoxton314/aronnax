@@ -5245,24 +5245,23 @@ format_date_time (GDateTime             *file_date_time,
 
         now = g_date_time_new_now (current_timezone);
 
-        today_midnight = g_date_time_new (current_timezone,
-                                          g_date_time_get_year (now),
-                                          g_date_time_get_month (now),
-                                          g_date_time_get_day_of_month (now),
-                                          0, 0, 0);
+        /* Not in the local timezone, there a day can have 23 or 25 hours. */
+        today_midnight = g_date_time_new_utc (g_date_time_get_year (now),
+                                              g_date_time_get_month (now),
+                                              g_date_time_get_day_of_month (now),
+                                              0, 0, 0);
 
-        file_date = g_date_time_new (current_timezone,
-                                     g_date_time_get_year (file_date_time),
-                                     g_date_time_get_month (file_date_time),
-                                     g_date_time_get_day_of_month (file_date_time),
-                                     0, 0, 0);
+        file_date = g_date_time_new_utc (g_date_time_get_year (file_date_time),
+                                         g_date_time_get_month (file_date_time),
+                                         g_date_time_get_day_of_month (file_date_time),
+                                         0, 0, 0);
 
         days_ago = g_date_time_difference (today_midnight, file_date) / G_TIME_SPAN_DAY;
 
         use_24 = prefs_current_24h_time_format;
 
 		// Show only the time if date is on today
-		if (days_ago < 1) {
+		if (days_ago == 0) {
 			if (use_24) {
 				/* Translators: Time in 24h format */
 				format = _("%H:%M");
@@ -5272,7 +5271,7 @@ format_date_time (GDateTime             *file_date_time,
 			}
 		}
 		// Show the word "Yesterday" and time if date is on yesterday
-		else if (days_ago < 2) {
+		else if (days_ago == 1) {
 			if (date_format == NEMO_DATE_FORMAT_REGULAR) {
 				// xgettext:no-c-format
 				format = _("Yesterday");
@@ -5291,7 +5290,7 @@ format_date_time (GDateTime             *file_date_time,
 			}
 		}
 		// Show a week day and time if date is in the last week
-		else if (days_ago < 7) {
+		else if (days_ago > 1 && days_ago < 7) {
 			if (date_format == NEMO_DATE_FORMAT_REGULAR) {
 				// xgettext:no-c-format
 				format = _("%A");
