@@ -26,6 +26,7 @@
 #include <eel/eel-gtk-extensions.h>
 #include <glib/gi18n.h>
 #include <gdk/gdk.h>
+#include <sys/stat.h>
 #include "nemo-file-utilities.h"
 #include "nemo-program-choosing.h"
 #include "nemo-ui-utilities.h"
@@ -663,6 +664,55 @@ populate_patterns_and_filenames (NemoAction   *action,
     *forbidden_filenames = g_list_reverse (*forbidden_filenames);
 }
 
+typedef struct {
+    GKeyFile *key_file;
+    struct stat info;
+} ParsedFile;
+
+static void
+parsed_file_free (gpointer data)
+{
+    ParsedFile *parsed = data;
+
+    g_key_file_unref (parsed->key_file);
+    g_free (parsed);
+}
+
+/* Every view and sidebar makes its own actions from the same files, so keep the parsed
+ * files for as long as they don't change. Don't modify the result. */
+static GKeyFile *
+load_action_file (const gchar *path)
+{
+    static GHashTable *parsed_files = NULL;
+    ParsedFile *parsed;
+    struct stat info;
+
+    if (parsed_files == NULL) {
+        parsed_files = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, parsed_file_free);
+    }
+
+    if (stat (path, &info) != 0) {
+        g_hash_table_remove (parsed_files, path);
+        return g_key_file_new ();
+    }
+
+    parsed = g_hash_table_lookup (parsed_files, path);
+
+    if (parsed == NULL ||
+        parsed->info.st_ino != info.st_ino ||
+        parsed->info.st_size != info.st_size ||
+        parsed->info.st_mtim.tv_sec != info.st_mtim.tv_sec ||
+        parsed->info.st_mtim.tv_nsec != info.st_mtim.tv_nsec) {
+        parsed = g_new0 (ParsedFile, 1);
+        parsed->info = info;
+        parsed->key_file = g_key_file_new ();
+        g_key_file_load_from_file (parsed->key_file, path, G_KEY_FILE_NONE, NULL);
+        g_hash_table_replace (parsed_files, g_strdup (path), parsed);
+    }
+
+    return g_key_file_ref (parsed->key_file);
+}
+
 void
 nemo_action_constructed (GObject *object)
 {
@@ -672,9 +722,7 @@ nemo_action_constructed (GObject *object)
 
     G_OBJECT_CLASS (nemo_action_parent_class)->constructed (object);
 
-    GKeyFile *key_file = g_key_file_new();
-
-    g_key_file_load_from_file (key_file, action->key_file_path, G_KEY_FILE_NONE, NULL);
+    GKeyFile *key_file = load_action_file (action->key_file_path);
 
     gchar *orig_label = g_key_file_get_locale_string (key_file,
                                                       ACTION_FILE_GROUP,
@@ -894,7 +942,7 @@ nemo_action_constructed (GObject *object)
             }
             else {
                 g_warning ("Ignoring invalid condition: %s."
-                           " See sample action at /usr/share/nemo/actions/sample.nemo_action", condition);
+                           " See sample action at " NEMO_DATADIR "/actions/sample.nemo_action", condition);
             }
         }
     }
@@ -961,27 +1009,25 @@ nemo_action_constructed (GObject *object)
     g_clear_object (&gicon);
     g_free (stock_id);
     g_free (quote_type_string);
-    g_key_file_free (key_file);
+    g_key_file_unref (key_file);
 }
 
 NemoAction *
 nemo_action_new (const gchar *name, 
                  const gchar *path)
 {
-    GKeyFile *key_file = g_key_file_new();
-
-    g_key_file_load_from_file (key_file, path, G_KEY_FILE_NONE, NULL);
+    GKeyFile *key_file = load_action_file (path);
 
     if (!g_key_file_has_group (key_file, ACTION_FILE_GROUP)) {
         DEBUG ("Action file '%s' is missing [Nemo Action] group, skipping.", path);
-        g_key_file_free (key_file);
+        g_key_file_unref (key_file);
         return NULL;
     }
 
     if (g_key_file_has_key (key_file, ACTION_FILE_GROUP, KEY_ACTIVE, NULL)) {
         if (!g_key_file_get_boolean (key_file, ACTION_FILE_GROUP, KEY_ACTIVE, NULL)) {
             DEBUG ("Action file '%s' is marked inactive, skipping.", path);
-            g_key_file_free (key_file);
+            g_key_file_unref (key_file);
             return NULL;
         }
     }
@@ -1075,7 +1121,7 @@ nemo_action_new (const gchar *name,
     g_strfreev (ext);
     g_strfreev (mimes);
     g_strfreev (deps);
-    g_key_file_free (key_file);
+    g_key_file_unref (key_file);
 
     return finish ? g_object_new (NEMO_TYPE_ACTION,
                                   "name", name,
@@ -2227,8 +2273,6 @@ get_visibility (NemoAction *action,
 
                             g_object_unref (drive);
                         }
-
-                        g_object_unref (mount);
                     }
                 }
                 condition_type_show = is_removable;
