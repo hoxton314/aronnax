@@ -234,7 +234,7 @@ desktop_already_managed (void)
 
     if (ret) {
         g_warning ("Desktop already managed by another application, skipping desktop setup.\n"
-                   "To change this, modify org.nemo.desktop 'ignored-desktop-handlers'.\n");
+                   "To change this, modify org.aronnax.desktop 'ignored-desktop-handlers'.\n");
     }
 
     return ret;
@@ -256,9 +256,9 @@ nemo_desktop_application_local_command_line (GApplication *application,
         { "version", '\0', 0, G_OPTION_ARG_NONE, &version,
           "Show the version of the program.", NULL },
         { "debug", 0, 0, G_OPTION_ARG_NONE, &debug,
-          "Enable debugging code.  Example usage: 'NEMO_DEBUG=Desktop,Actions nemo-desktop --debug'.  Use NEMO_DEBUG=all for more topics.", NULL },
+          "Enable debugging code.  Example usage: 'NEMO_DEBUG=Desktop,Actions " NEMO_APP_NAME "-desktop --debug'.  Use NEMO_DEBUG=all for more topics.", NULL },
         { "quit", 'q', 0, G_OPTION_ARG_NONE, &kill_shell, 
-          "Quit Nemo Desktop.", NULL },
+          "Quit Aronnax Desktop.", NULL },
         { NULL }
     };
 
@@ -285,13 +285,13 @@ nemo_desktop_application_local_command_line (GApplication *application,
     }
 
     if (version) {
-        g_print ("nemo-desktop " VERSION "\n");
+        g_print (NEMO_APP_NAME "-desktop " VERSION "\n");
         goto out;
     }
 
     if (debug) {
 #if (GLIB_CHECK_VERSION(2,80,0))
-        const gchar* const domains[] = { "Nemo", NULL };
+        const gchar* const domains[] = { G_LOG_DOMAIN, NULL };
         g_log_writer_default_set_debug_domains (domains);
 #else
         g_setenv ("G_MESSAGES_DEBUG", "all", TRUE);
@@ -299,8 +299,8 @@ nemo_desktop_application_local_command_line (GApplication *application,
     }
 
     if (nemo_user_is_root () && !nemo_treating_root_as_normal ()) {
-        g_printerr ("nemo-desktop cannot be run as root, please try again as a normal user.\n"
-                    "Check 'man nemo' to see how to change this behavior.");
+        g_printerr (NEMO_APP_NAME "-desktop cannot be run as root, please try again as a normal user.\n"
+                    "Check 'man " NEMO_APP_NAME "' to see how to change this behavior.");
         goto out;
     }
 
@@ -315,7 +315,7 @@ nemo_desktop_application_local_command_line (GApplication *application,
     }
 
     if (kill_shell) {
-        g_printerr ("Killing nemo-desktop, as requested\n");
+        g_printerr ("Killing " NEMO_APP_NAME "-desktop, as requested\n");
         g_action_group_activate_action (G_ACTION_GROUP (application),
                         "quit", NULL);
         goto out;
@@ -386,6 +386,7 @@ nemo_desktop_application_open (GApplication *app,
 /* File managers known to accept --select with the same "open parent, select
  * URI" semantics as nemo. */
 static const gchar * const select_capable_handlers[] = {
+    NEMO_APP_NAME,
     "nemo",
     "nautilus",
     "caja",

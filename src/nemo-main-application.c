@@ -887,7 +887,7 @@ nemo_main_application_local_command_line (GApplication *application,
 		  "Show the version of the program.", NULL },
 		{ "geometry", 'g', 0, G_OPTION_ARG_STRING, &self->priv->geometry,
 		  "Create the initial window with the given geometry. "
-             "Examples: nemo --geometry=+100+100, nemo --geometry=600x400, nemo --geometry=600x400+100+100.", "GEOMETRY" },
+             "Examples: " NEMO_APP_NAME " --geometry=+100+100, " NEMO_APP_NAME " --geometry=600x400, " NEMO_APP_NAME " --geometry=600x400+100+100.", "GEOMETRY" },
 		{ "no-default-window", 'n', 0, G_OPTION_ARG_NONE, &no_default_window,
 		  "Only create windows for explicitly specified URIs.", NULL },
         { "no-desktop", '\0', 0, G_OPTION_ARG_NONE, &no_desktop_ignored,
@@ -901,9 +901,9 @@ nemo_main_application_local_command_line (GApplication *application,
 		{ "fix-cache", '\0', 0, G_OPTION_ARG_NONE, &fix_cache,
 		  "Repair the user thumbnail cache - this can be useful if you're having trouble with file thumbnails.  Must be run as root", NULL },
         { "debug", 0, 0, G_OPTION_ARG_NONE, &debug,
-          "Enable debugging code.  Example usage: 'NEMO_DEBUG=Actions,Window nemo --debug'.  Use NEMO_DEBUG=help for more topics.", NULL },
+          "Enable debugging code.  Example usage: 'NEMO_DEBUG=Actions,Window " NEMO_APP_NAME " --debug'.  Use NEMO_DEBUG=help for more topics.", NULL },
 		{ "quit", 'q', 0, G_OPTION_ARG_NONE, &kill_shell, 
-		  "Quit Nemo.", NULL },
+		  "Quit Aronnax.", NULL },
 		{ G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_STRING_ARRAY, &remaining, NULL,  "[URI...]" },
 
 		{ NULL }
@@ -934,13 +934,13 @@ nemo_main_application_local_command_line (GApplication *application,
 	}
 
 	if (version) {
-		g_print ("nemo " VERSION "\n");
+		g_print (NEMO_APP_NAME " " VERSION "\n");
 		goto out;
 	}
 
     if (debug) {
 #if (GLIB_CHECK_VERSION(2,80,0))
-        const gchar* const domains[] = { "Nemo", NULL };
+        const gchar* const domains[] = { G_LOG_DOMAIN, NULL };
         g_log_writer_default_set_debug_domains (domains);
 #else
         g_setenv ("G_MESSAGES_DEBUG", "all", TRUE);
