@@ -3478,6 +3478,7 @@ nemo_list_view_begin_loading (NemoView *view)
 
     AtkObject *atk = gtk_widget_get_accessible (GTK_WIDGET (NEMO_LIST_VIEW (view)->details->tree_view));
 
+    g_signal_handlers_disconnect_by_func (atk, columns_reordered_callback, view);
     g_signal_connect_object (atk, "column-reordered",
                              G_CALLBACK (columns_reordered_callback), view, 0);
 }
@@ -3837,12 +3838,12 @@ nemo_list_view_get_selection_for_file_transfer_foreach_func (GtkTreeModel *model
 		while (gtk_tree_model_iter_parent (model, &parent, &child)) {
 			if (gtk_tree_selection_iter_is_selected (selection_data->selection,
 								 &parent)) {
+				nemo_file_unref (file);
 				return;
 			}
 			child = parent;
 		}
 
-		nemo_file_ref (file);
 		selection_data->list = g_list_prepend (selection_data->list, file);
 	}
 }
@@ -4051,7 +4052,7 @@ nemo_list_view_invert_selection (NemoView *view)
 		g_list_free_full (iters, g_free);
 	}
 
-	g_list_free (selection);
+	nemo_file_list_free (selection);
 
 	g_signal_handlers_unblock_by_func (tree_selection, list_selection_changed_callback, view);
 	nemo_view_notify_selection_changed (view);

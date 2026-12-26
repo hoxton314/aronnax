@@ -4069,10 +4069,11 @@ queue_pending_files (NemoView *view,
 	 * show progressively. */
 	view->details->loading_pending_held += g_list_length (files);
 
+	g_autoptr(GFile) location = nemo_directory_get_location (directory);
 	gboolean schedule = !view->details->loading ||
 	                    nemo_directory_are_all_files_seen (directory) ||
 	                    nemo_directory_is_in_search (directory) ||
-	                    !g_file_is_native (nemo_directory_get_location (directory)) ||
+	                    !g_file_is_native (location) ||
 	                    view->details->loading_pending_held > MAX_LOADING_PENDING_HELD;
 
 	if (schedule) {
