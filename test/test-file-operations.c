@@ -334,6 +334,30 @@ test_cancelled_copy (void)
     }
 }
 
+static void
+test_merge_into_linked_folder (void)
+{
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        start ("mkdir -p src/foo real; echo new > src/foo/new; echo old > real/old; ln -s ../real dst/foo");
+        (i == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/foo", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        run_operations ();
+        g_assert_cmpint (n_conflicts, ==, 1);
+        assert_tree ("dst", "foo@");
+        assert_tree ("real", "new old");
+        assert_tree ("src", i == 0 ? "foo foo/new" : "");
+
+        /* A link back into the source */
+        start ("mkdir -p src/foo/sub; echo new > src/foo/new; ln -s ../src/foo/sub dst/foo");
+        (i == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/foo", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        run_operations ();
+        g_assert_cmpint (n_errors, ==, 1);
+        assert_tree ("dst", "foo@");
+        assert_tree ("src", "foo foo/new foo/sub");
+    }
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -374,6 +398,7 @@ main (int argc, char *argv[])
 
     g_test_add_func ("/file-operations/replace-folder-keeps-link-target", test_replace_folder_keeps_link_target);
     g_test_add_func ("/file-operations/replace-parent-of-source", test_replace_parent_of_source);
+    g_test_add_func ("/file-operations/merge-into-linked-folder", test_merge_into_linked_folder);
     g_test_add_func ("/file-operations/failed-copy", test_failed_copy);
     g_test_add_func ("/file-operations/replace-file", test_replace_file);
     g_test_add_func ("/file-operations/cancelled-copy", test_cancelled_copy);

@@ -3715,6 +3715,48 @@ is_dir (GFile *file)
 	return res;
 }
 
+/* A folder merges into an existing folder, or into the one a link points to.
+ * NemoFileConflictDialog words its question by the same rule. */
+static gboolean
+is_folder_merge (GFile *src, GFile *dest)
+{
+	return is_dir (src) &&
+		g_file_query_file_type (dest, G_FILE_QUERY_INFO_NONE, NULL) == G_FILE_TYPE_DIRECTORY;
+}
+
+/* GIO replaces an existing link instead of merging into its target, so for
+ * that case this returns TRUE and sets the error GIO returns for a merge. */
+static gboolean
+is_merge_into_link (GFile *src, GFile *dest, GError **error)
+{
+	char *src_path, *dest_path, *src_real, *dest_real;
+	gboolean into_itself;
+
+	if (is_dir (dest) || !is_folder_merge (src, dest)) {
+		return FALSE;
+	}
+
+	src_path = g_file_get_path (src);
+	dest_path = g_file_get_path (dest);
+	src_real = src_path != NULL ? realpath (src_path, NULL) : NULL;
+	dest_real = dest_path != NULL ? realpath (dest_path, NULL) : NULL;
+	into_itself = src_real != NULL && dest_real != NULL &&
+		g_str_has_prefix (dest_real, src_real) &&
+		(dest_real[strlen (src_real)] == '/' || dest_real[strlen (src_real)] == '\0');
+	g_free (src_path);
+	g_free (dest_path);
+	free (src_real);
+	free (dest_real);
+
+	if (into_itself) {
+		g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+				     _("The destination folder is inside the source folder."));
+	} else {
+		g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_WOULD_MERGE, "");
+	}
+	return TRUE;
+}
+
 static void copy_move_file (CopyMoveJob *job,
 			    GFile *src,
 			    GFile *dest_dir,
@@ -4826,7 +4868,9 @@ copy_move_file (CopyMoveJob *copy_job,
 	pdata.source_info = source_info;
 	pdata.transfer_info = transfer_info;
 
-	if (copy_job->is_move) {
+	if (overwrite && is_merge_into_link (src, dest, &error)) {
+		res = FALSE;
+	} else if (copy_job->is_move) {
 		res = move_file (job, src, NULL, dest, flags, &pdata, &error);
 	} else {
 		res = copy_file (job, src, NULL, dest, flags, &pdata, &error);
@@ -4921,7 +4965,7 @@ copy_move_file (CopyMoveJob *copy_job,
 
 		is_a_merge = FALSE;
 
-		if (is_dir (dest) && is_dir (src)) {
+		if (is_folder_merge (src, dest)) {
 			is_a_merge = TRUE;
 		}
 
@@ -5571,12 +5615,14 @@ move_file_prepare (CopyMoveJob *move_job,
 	}
 
 	error = NULL;
-	if (g_file_move (src, dest,
-			 flags,
-			 job->cancellable,
-			 NULL,
-			 NULL,
-			 &error)) {
+	if (overwrite && is_merge_into_link (src, dest, &error)) {
+		/* Handled below */
+	} else if (g_file_move (src, dest,
+				flags,
+				job->cancellable,
+				NULL,
+				NULL,
+				&error)) {
 
 		if (debuting_files) {
 			g_hash_table_replace (debuting_files, g_object_ref (dest), GINT_TO_POINTER (TRUE));
@@ -5635,7 +5681,7 @@ move_file_prepare (CopyMoveJob *move_job,
 		g_error_free (error);
 
 		is_merge = FALSE;
-		if (is_dir (dest) && is_dir (src)) {
+		if (is_folder_merge (src, dest)) {
 			is_merge = TRUE;
 		}
 

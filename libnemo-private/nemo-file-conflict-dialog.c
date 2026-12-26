@@ -132,8 +132,12 @@ file_list_ready_cb (GList *files,
 	g_autofree gchar *dest_name = nemo_file_get_display_name (dest);
 	g_autofree gchar *dest_dir_name = nemo_file_get_display_name (dest_dir);
 
-	source_is_dir = nemo_file_is_directory (src);
-	dest_is_dir = nemo_file_is_directory (dest);
+	/* A link is copied as a link, so it replaces a folder instead of merging
+	 * into it. A folder does merge into the target of a link, anything else
+	 * just replaces the link. */
+	source_is_dir = nemo_file_is_directory (src) && !nemo_file_is_symbolic_link (src);
+	dest_is_dir = nemo_file_is_directory (dest) &&
+		(source_is_dir || !nemo_file_is_symbolic_link (dest));
 
 	type = nemo_file_get_mime_type (dest);
 	should_show_type = !nemo_file_is_mime_type (src, type);
