@@ -2409,6 +2409,27 @@ collect_pane_saved_tab_uris (NemoWindowPane *pane, gint *active_index_out)
 	return (char **) g_ptr_array_free (arr, FALSE);
 }
 
+static void
+forget_session_state (void)
+{
+	static const char *keys[] = {
+		NEMO_WINDOW_STATE_SAVED_SPLIT_VIEW,
+		NEMO_WINDOW_STATE_SAVED_TABS_LEFT,
+		NEMO_WINDOW_STATE_SAVED_TABS_RIGHT,
+		NEMO_WINDOW_STATE_SAVED_ACTIVE_TAB_LEFT,
+		NEMO_WINDOW_STATE_SAVED_ACTIVE_TAB_RIGHT
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS (keys); i++) {
+		g_autoptr(GVariant) saved = g_settings_get_user_value (nemo_window_state, keys[i]);
+
+		if (saved != NULL) {
+			g_settings_reset (nemo_window_state, keys[i]);
+		}
+	}
+}
+
 void
 nemo_window_save_session_state (NemoWindow *window)
 {
@@ -2427,6 +2448,12 @@ nemo_window_save_session_state (NemoWindow *window)
 
 	/* Do not store session state for the desktop window */
 	if (nemo_window_is_desktop (window)) {
+		return;
+	}
+
+	/* Don't keep a record of visited folders nobody asked for */
+	if (!g_settings_get_boolean (nemo_preferences, NEMO_PREFERENCES_RESTORE_TABS_ON_STARTUP)) {
+		forget_session_state ();
 		return;
 	}
 
