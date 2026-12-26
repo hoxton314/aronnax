@@ -29,7 +29,9 @@
 #define GNOME_DESKTOP_USE_UNSTABLE_API
 
 #include "eel-gnome-extensions.h"
+#include "eel-stock-dialogs.h"
 
+#include <glib/gi18n.h>
 #include <gtk/gtk.h>
 
 /* Adapted from gio - gdesktopappinfo.c - prepend_terminal_to_vector */
@@ -120,6 +122,13 @@ prepend_terminal_to_command_line (const char *command_line)
 
     g_object_unref (settings);
 
+    if (prefix == NULL) {
+        g_free (terminal);
+        g_string_free (escaped_command_line, TRUE);
+
+        return NULL;
+    }
+
     ret = g_strdup_printf ("%s %s", prefix->str, escaped_command_line->str);
     g_string_free (prefix, TRUE);
     g_free (terminal);
@@ -142,6 +151,11 @@ eel_gnome_open_terminal_on_screen (const gchar *command,
 
     command_line = prepend_terminal_to_command_line (command);
 
+    if (command_line == NULL) {
+        eel_show_error_dialog (_("There was an error launching the application."), NULL, NULL);
+        return;
+    }
+
     app = g_app_info_create_from_commandline (command_line, NULL, 0, &error);
 
 	if (app != NULL && screen != NULL) {
@@ -156,8 +170,7 @@ eel_gnome_open_terminal_on_screen (const gchar *command,
 	}
 
 	if (error != NULL) {
-		g_message ("Could not start application on terminal: %s", error->message);
-
+		eel_show_error_dialog (_("There was an error launching the application."), error->message, NULL);
 		g_error_free (error);
 	}
 

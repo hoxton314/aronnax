@@ -1104,8 +1104,11 @@ make_exec_callback (NemoFile *file,
 
     if (error == NULL) {
         gchar *path = nemo_file_get_path (params->file);
+        gchar *quoted_path = nemo_quote_for_command (path);
+
         nemo_launch_application_from_command (gtk_widget_get_screen (GTK_WIDGET (params->parent_window)),
-                                              path, FALSE, NULL);
+                                              quoted_path, FALSE, NULL);
+        g_free (quoted_path);
         g_free (path);
     }
     nemo_report_error_setting_permissions (file, error, NULL);
@@ -1660,7 +1663,7 @@ activate_files (ActivateParameters *parameters)
 
 		uri = nemo_file_get_activation_uri (file);
 		executable_path = g_filename_from_uri (uri, NULL, NULL);
-		quoted_path = g_shell_quote (executable_path);
+		quoted_path = nemo_quote_for_command (executable_path);
 
 		DEBUG ("Launching file path %s", quoted_path);
 
@@ -1677,7 +1680,7 @@ activate_files (ActivateParameters *parameters)
 
 		uri = nemo_file_get_activation_uri (file);
 		executable_path = g_filename_from_uri (uri, NULL, NULL);
-		quoted_path = g_shell_quote (executable_path);
+		quoted_path = nemo_quote_for_command (executable_path);
 
 		DEBUG ("Launching in terminal file quoted path %s", quoted_path);
 

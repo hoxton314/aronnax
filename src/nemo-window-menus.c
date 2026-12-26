@@ -1363,6 +1363,7 @@ open_in_terminal_other (const gchar *path)
     gchar **token;
     gchar **argv;
     gint i;
+    GError *error = NULL;
 
     gsetting_terminal = g_settings_get_string (gnome_terminal_preferences,
                                                GNOME_DESKTOP_TERMINAL_EXEC);
@@ -1374,7 +1375,8 @@ open_in_terminal_other (const gchar *path)
     }
     argv[i] = NULL;
 
-    g_spawn_async (path, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
+    g_spawn_async (path, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error);
+    nemo_report_launch_error (error, NULL);
 
     g_free (gsetting_terminal);
     g_strfreev (token);
