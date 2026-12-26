@@ -613,6 +613,12 @@ bookmarks_delete_bookmark (void)
         NemoBookmark *bookmark_in_list = nemo_bookmark_list_item_at (bookmarks, i);
 
         if (bookmark_in_list == bookmark) {
+            gint breakpoint = g_settings_get_int (nemo_window_state, NEMO_PREFERENCES_SIDEBAR_BOOKMARK_BREAKPOINT);
+
+            if (i < breakpoint) {
+                g_settings_set_int (nemo_window_state, NEMO_PREFERENCES_SIDEBAR_BOOKMARK_BREAKPOINT, breakpoint - 1);
+            }
+
             nemo_bookmark_list_delete_item_at (bookmarks, i);
             break;
         }
