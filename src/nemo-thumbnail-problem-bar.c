@@ -25,6 +25,7 @@
 #include "nemo-application.h"
 
 #include "nemo-view.h"
+#include <eel/eel-stock-dialogs.h>
 #include <libnemo-private/nemo-file.h>
 
 #define NEMO_THUMBNAIL_PROBLEM_BAR_GET_PRIVATE(o)\
@@ -49,6 +50,54 @@ struct NemoThumbnailProblemBarPrivate
 G_DEFINE_TYPE (NemoThumbnailProblemBar, nemo_thumbnail_problem_bar, GTK_TYPE_INFO_BAR);
 
 static void
+fix_cache_done_cb (GObject      *source,
+                   GAsyncResult *res,
+                   gpointer      user_data)
+{
+    GWeakRef *bar_ref = user_data;
+    NemoThumbnailProblemBar *bar = g_weak_ref_get (bar_ref);
+
+    g_subprocess_wait_finish (G_SUBPROCESS (source), res, NULL);
+    nemo_application_check_thumbnail_cache (nemo_application_get_singleton ());
+
+    /* The tab may have gone somewhere else in the meantime. */
+    if (bar != NULL) {
+        NemoWindowSlot *slot = nemo_view_get_nemo_window_slot (bar->priv->view);
+
+        gtk_widget_set_sensitive (GTK_WIDGET (bar), TRUE);
+        nemo_window_slot_queue_reload (slot, FALSE);
+        nemo_window_slot_check_bad_cache_bar (slot);
+        g_object_unref (bar);
+    }
+
+    g_weak_ref_clear (bar_ref);
+    g_free (bar_ref);
+}
+
+static void
+fix_cache (NemoThumbnailProblemBar *bar)
+{
+    g_autoptr(GSubprocess) process = NULL;
+    g_autoptr(GError) error = NULL;
+    GWeakRef *bar_ref;
+
+    process = g_subprocess_new (G_SUBPROCESS_FLAGS_NONE, &error,
+                                "pkexec", NEMO_APP_NAME, "--fix-cache", NULL);
+    if (process == NULL) {
+        eel_show_error_dialog (_("There was an error launching the application."),
+                               error->message,
+                               GTK_WINDOW (gtk_widget_get_toplevel (GTK_WIDGET (bar))));
+        return;
+    }
+
+    gtk_widget_set_sensitive (GTK_WIDGET (bar), FALSE);
+
+    bar_ref = g_new0 (GWeakRef, 1);
+    g_weak_ref_init (bar_ref, bar);
+    g_subprocess_wait_async (process, NULL, fix_cache_done_cb, bar_ref);
+}
+
+static void
 thumbnail_problem_bar_response_cb (GtkInfoBar *infobar,
                                           gint  response_id,
                                       gpointer  user_data)
@@ -59,10 +108,7 @@ thumbnail_problem_bar_response_cb (GtkInfoBar *infobar,
 
     switch (response_id) {
         case FIX_CACHE:
-            g_spawn_command_line_sync ("sh -c \"pkexec nemo --fix-cache\"", NULL, NULL, NULL, NULL);
-            nemo_application_check_thumbnail_cache (nemo_application_get_singleton ());
-            nemo_window_slot_queue_reload (nemo_view_get_nemo_window_slot (bar->priv->view), FALSE);
-            nemo_window_slot_check_bad_cache_bar (nemo_view_get_nemo_window_slot (bar->priv->view));
+            fix_cache (bar);
             break;
         case DISMISS:
             nemo_application_clear_cache_flag (nemo_application_get_singleton ());

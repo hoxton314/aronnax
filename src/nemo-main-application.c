@@ -917,10 +917,13 @@ nemo_main_application_local_command_line (GApplication *application,
 
 	context = g_option_context_new (("\n\nBrowse the file system with the file manager"));
 	g_option_context_add_main_entries (context, options, NULL);
-	g_option_context_add_group (context, gtk_get_option_group (TRUE));
-
 	argv = *arguments;
 	argc = g_strv_length (argv);
+
+	/* This group opens the display, which root may not have access to (e.g. on Wayland,
+	 * when it was started by pkexec). Fixing the cache doesn't need it. */
+	g_option_context_add_group (context,
+				    gtk_get_option_group (!g_strv_contains ((const gchar * const *) argv, "--fix-cache")));
 
 	if (!g_option_context_parse (context, &argc, &argv, &error)) {
 		g_printerr ("Could not parse arguments: %s\n", error->message);
