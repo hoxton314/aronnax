@@ -86,6 +86,9 @@ struct NemoDirectoryDetails
 	GList *call_when_ready_list;
 	RequestCounter call_when_ready_counters;
 	GList *monitor_list;
+	/* The monitors for a single file, by file. A search can add
+	 * a lot of these. */
+	GHashTable *file_monitors;
 	RequestCounter monitor_counters;
 	guint call_ready_idle_id;
 

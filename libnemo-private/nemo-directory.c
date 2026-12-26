@@ -113,6 +113,7 @@ nemo_directory_init (NemoDirectory *directory)
 {
 	directory->details = G_TYPE_INSTANCE_GET_PRIVATE ((directory), NEMO_TYPE_DIRECTORY, NemoDirectoryDetails);
 	directory->details->file_hash = g_hash_table_new (g_str_hash, g_str_equal);
+	directory->details->file_monitors = g_hash_table_new (NULL, NULL);
 	directory->details->high_priority_queue = nemo_file_queue_new ();
 	directory->details->low_priority_queue = nemo_file_queue_new ();
 	directory->details->extension_queue = nemo_file_queue_new ();
@@ -161,6 +162,8 @@ nemo_directory_finalize (GObject *object)
 		g_warning ("destroying a NemoDirectory while it's being monitored");
 		g_list_free_full (directory->details->monitor_list, g_free);
 	}
+
+	g_hash_table_destroy (directory->details->file_monitors);
 
 	if (directory->details->monitor != NULL) {
 		nemo_monitor_cancel (directory->details->monitor);
