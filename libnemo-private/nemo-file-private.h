@@ -35,6 +35,15 @@
 #define NEMO_FILE_DEFAULT_ATTRIBUTES				\
 	"standard::*,access::*,mountable::*,time::*,unix::*,owner::*,selinux::*,thumbnail::*,id::filesystem,trash::orig-path,trash::deletion-date,metadata::*,preview::icon"
 
+/* For listing a local folder. Looking for the thumbnail of a file means
+ * checking several places in the cache, which takes longer than everything
+ * else together, so that is left for files that are going to be shown. */
+#define NEMO_FILE_LIST_ATTRIBUTES				\
+	"standard::*,access::*,mountable::*,time::*,unix::*,owner::*,selinux::*,id::filesystem,trash::orig-path,trash::deletion-date,metadata::*,preview::icon"
+
+/* Set on a GFileInfo that was queried with NEMO_FILE_LIST_ATTRIBUTES */
+#define NEMO_FILE_INFO_WITHOUT_THUMBNAIL "nemo-without-thumbnail"
+
 /* These are in the typical sort order. Known things come first, then
  * things where we can't know, finally things where we don't yet know.
  */
@@ -188,6 +197,8 @@ struct NemoFileDetails
 	eel_boolean_bit got_custom_activation_uri     : 1;
 
     eel_boolean_bit has_preview_icon              : 1;
+	/* Set if thumbnail_path and thumbnailing_failed weren't asked for yet */
+	eel_boolean_bit lacks_thumbnail_info          : 1;
 	eel_boolean_bit thumbnail_is_up_to_date       : 1;
 	eel_boolean_bit thumbnail_wants_original      : 1;
 	eel_boolean_bit thumbnail_tried_original      : 1;

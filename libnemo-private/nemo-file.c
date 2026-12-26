@@ -473,6 +473,7 @@ nemo_file_clear_info (NemoFile *file)
 	g_free (file->details->thumbnail_path);
 	file->details->thumbnail_path = NULL;
 	file->details->thumbnailing_failed = FALSE;
+	file->details->lacks_thumbnail_info = FALSE;
     file->details->last_thumbnail_try_mtime = 0;
 
 	file->details->is_launcher = FALSE;
@@ -2272,6 +2273,39 @@ access_ok (const gchar *path)
 }
 
 static gboolean
+update_thumbnail_info (NemoFile *file,
+		       GFileInfo *info)
+{
+	const char *thumbnail_path;
+	gboolean thumbnailing_failed;
+	gboolean changed;
+
+	changed = FALSE;
+
+	thumbnail_path = g_file_info_get_attribute_byte_string (info, G_FILE_ATTRIBUTE_THUMBNAIL_PATH);
+
+	if (g_strcmp0 (file->details->thumbnail_path, thumbnail_path) != 0) {
+		changed = TRUE;
+		g_free (file->details->thumbnail_path);
+
+        if (show_image_thumbs != NEMO_SPEED_TRADEOFF_NEVER && thumbnail_path != NULL && !access_ok (thumbnail_path)) {
+            file->details->thumbnail_access_problem = TRUE;
+            file->details->thumbnail_path = NULL;
+        } else {
+            file->details->thumbnail_path = g_strdup (thumbnail_path);
+        }
+	}
+
+	thumbnailing_failed = g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_THUMBNAILING_FAILED);
+	if (file->details->thumbnailing_failed != thumbnailing_failed) {
+		changed = TRUE;
+		file->details->thumbnailing_failed = thumbnailing_failed;
+	}
+
+	return changed;
+}
+
+static gboolean
 update_info_internal (NemoFile *file,
 		      GFileInfo *info,
 		      gboolean update_name)
@@ -2284,7 +2318,6 @@ update_info_internal (NemoFile *file,
 	gboolean can_read, can_write, can_execute, can_delete, can_trash, can_rename, can_mount, can_unmount, can_eject;
 	gboolean can_start, can_start_degraded, can_stop, can_poll_for_media, is_media_check_automatic;
 	GDriveStartStopType start_stop_type;
-	gboolean thumbnailing_failed;
 	int uid, gid;
 	goffset size;
 	int sort_order;
@@ -2292,7 +2325,7 @@ update_info_internal (NemoFile *file,
 	time_t trash_time;
 	GTimeVal g_trash_time;
 	const char * time_string;
-	const char *symlink_name, *selinux_context, *name, *thumbnail_path;
+	const char *symlink_name, *selinux_context, *name;
     char *mime_type;
 	GFileType file_type;
 	GIcon *icon;
@@ -2618,24 +2651,10 @@ update_info_internal (NemoFile *file,
 		file->details->icon = g_object_ref (icon);
 	}
 
-	thumbnail_path =  g_file_info_get_attribute_byte_string (info, G_FILE_ATTRIBUTE_THUMBNAIL_PATH);
-
-	if (g_strcmp0 (file->details->thumbnail_path, thumbnail_path) != 0) {
-		changed = TRUE;
-		g_free (file->details->thumbnail_path);
-
-        if (show_image_thumbs != NEMO_SPEED_TRADEOFF_NEVER && thumbnail_path != NULL && !access_ok (thumbnail_path)) {
-            file->details->thumbnail_access_problem = TRUE;
-            file->details->thumbnail_path = NULL;
-        } else {
-            file->details->thumbnail_path = g_strdup (thumbnail_path);
-        }
-	}
-
-	thumbnailing_failed =  g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_THUMBNAILING_FAILED);
-	if (file->details->thumbnailing_failed != thumbnailing_failed) {
-		changed = TRUE;
-		file->details->thumbnailing_failed = thumbnailing_failed;
+	file->details->lacks_thumbnail_info =
+		g_object_get_data (G_OBJECT (info), NEMO_FILE_INFO_WITHOUT_THUMBNAIL) != NULL;
+	if (!file->details->lacks_thumbnail_info) {
+		changed |= update_thumbnail_info (file, info);
 	}
 
     symlink_name = g_file_info_get_attribute_byte_string (info, G_FILE_ATTRIBUTE_STANDARD_SYMLINK_TARGET);
@@ -5024,7 +5043,8 @@ nemo_file_get_icon (NemoFile *file,
             g_object_unref (scaled_pixbuf);
 
             return icon;
-		} else if (file->details->thumbnail_path == NULL &&
+		} else if (!file->details->lacks_thumbnail_info &&
+			   file->details->thumbnail_path == NULL &&
 			   file->details->can_read &&
 			   !file->details->is_thumbnailing &&
 			   !file->details->thumbnailing_failed) {

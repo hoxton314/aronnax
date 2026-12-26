@@ -91,6 +91,7 @@ struct DirectoryLoadState {
 	GHashTable *load_mime_list_hash;
 	NemoFile *load_directory_file;
 	int load_file_count;
+	gboolean without_thumbnails;
 };
 
 struct MimeListState {
@@ -1656,8 +1657,13 @@ should_get_directory_count_now (NemoFile *file)
 static gboolean
 lacks_info (NemoFile *file)
 {
+	if (file->details->is_gone) {
+		return FALSE;
+	}
+
 	return !file->details->file_info_is_up_to_date
-		&& !file->details->is_gone;
+		|| (file->details->lacks_thumbnail_info
+		    && file->details->load_deferred_attrs > NEMO_FILE_LOAD_DEFERRED_ATTRS_NO);
 }
 
 static gboolean
@@ -2016,6 +2022,9 @@ more_files_callback (GObject *source_object,
 
 	for (l = files; l != NULL; l = l->next) {
 		info = l->data;
+		if (state->without_thumbnails) {
+			g_object_set_data (G_OBJECT (info), NEMO_FILE_INFO_WITHOUT_THUMBNAIL, GINT_TO_POINTER (TRUE));
+		}
 		directory_load_one (directory, info);
 		g_object_unref (info);
 	}
@@ -2107,6 +2116,8 @@ start_monitoring_file_list (NemoDirectory *directory)
 	state->cancellable = g_cancellable_new ();
 	state->load_mime_list_hash = istr_set_new ();
 	state->load_file_count = 0;
+	/* Elsewhere, asking for each file again would take a round trip. */
+	state->without_thumbnails = g_file_is_native (directory->details->location);
 	
 	g_assert (directory->details->location != NULL);
         state->load_directory_file =
@@ -2120,7 +2131,8 @@ start_monitoring_file_list (NemoDirectory *directory)
 	directory->details->directory_load_in_progress = state;
 	
 	g_file_enumerate_children_async (directory->details->location,
-					 NEMO_FILE_DEFAULT_ATTRIBUTES,
+					 state->without_thumbnails ?
+					 NEMO_FILE_LIST_ATTRIBUTES : NEMO_FILE_DEFAULT_ATTRIBUTES,
 					 0, /* flags */
 					 G_PRIORITY_DEFAULT, /* prio */
 					 state->cancellable,
