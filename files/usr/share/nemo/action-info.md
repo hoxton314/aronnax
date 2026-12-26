@@ -32,6 +32,8 @@ nemo --quit
 # Then relaunch with debugging enabled
 NEMO_DEBUG=Actions nemo --debug
 ```
+> **Note**: The messages about actions are only there in builds made with debugging enabled (`meson setup build --buildtype=debug`), not in distribution packages.
+
 > **Tip**: When debugging actions, it's usually a good idea to temporarily disable all but the action you're working with, to reduce the amount of logging output generated
 
 With debugging enabled, you should get output that looks something like this when testing your action:
@@ -60,6 +62,12 @@ Exec=notify-send "Hey there" "This is the result of an action you ran on the fil
 `
 
 If you have a custom script to run, you can enclose it in `<...>` to have it executed from the action's directory. This is handy because it removes the need for the script to either be in the user's PATH or require an absolute path. Instead, the file or relative path within the brackets will be appended to the action's path. So, if your action is in `~/.local/share/actions/nemo/my-action.nemo_action` and you put `<my-action/my-action-script.sh>` as the Exec line, Nemo will assume that script is at `~/.local/share/actions/nemo/my-action/my-action-script.sh`.
+
+Every file or name that a token inserts reaches the command as a single argument, whatever characters it has. This stops working if the command is a shell with a script (`sh -c`, `bash -c`) and the token is part of that script: the shell reads the file name again, so a file called `a;reboot` would run `reboot`. Pass the files as arguments of the script instead, and use `"$1"` or `"$@"` in it:
+
+```
+Exec=sh -c 'tool "$@" | other-tool' sh %F
+```
 
 **Selection** (mandatory): Provides a condition based on how many files are selected.
 
