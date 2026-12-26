@@ -43,11 +43,15 @@ void           aronnax_picker_set_accept_label   (AronnaxPicker *picker, const g
 void           aronnax_picker_set_multiple       (AronnaxPicker *picker, gboolean multiple);
 void           aronnax_picker_set_modal          (AronnaxPicker *picker, gboolean modal);
 void           aronnax_picker_set_current_name   (AronnaxPicker *picker, const gchar *name);
+/* SAVE_FILES: names (in filename encoding) the app is going to create, shown to
+ * the user and checked for files they would replace. */
+void           aronnax_picker_set_save_names     (AronnaxPicker *picker, const gchar *const *names);
+/* The window opens in the closest existing parent if @location is gone. */
 void           aronnax_picker_set_start_location (AronnaxPicker *picker, GFile *location);
 void           aronnax_picker_set_parent_handle  (AronnaxPicker *picker, const gchar *handle);
 
 /* Adds a filter. @patterns are shell globs (matched case-insensitively against
- * the display name), @mime_types are content types (subtypes match too).
+ * the file name), @mime_types are content types (subtypes match too).
  * Returns the index of the new filter. */
 gint           aronnax_picker_add_filter         (AronnaxPicker      *picker,
                                                   const gchar        *name,
@@ -63,8 +67,9 @@ void           aronnax_picker_show               (AronnaxPicker *picker);
 void           aronnax_picker_cancel             (AronnaxPicker *picker);
 
 /* Valid once "response" was emitted with OK. For OPEN: the chosen files, for
- * OPEN_FOLDER: the chosen folder, for SAVE: the target file (which may not
- * exist), for SAVE_FILES: the chosen folder. Owned by the picker. */
+ * OPEN_FOLDER: the chosen folder(s), for SAVE: the target file (which may not
+ * exist), for SAVE_FILES: the chosen folder. All have a local path. Owned by
+ * the picker. */
 GList         *aronnax_picker_get_files          (AronnaxPicker *picker);
 
 /* Hooks called from the views; they do nothing for non-picker windows. */

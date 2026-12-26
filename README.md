@@ -26,9 +26,9 @@ Keep your existing `default=` line and add the FileChooser one, then restart the
 `systemctl --user restart xdg-desktop-portal`. Aronnax is D-Bus activated, so it does not need to run beforehand.
 Apps that use the portal (Flatpaks, Firefox/Chromium with their portal setting, Electron, Qt with
 `QT_QPA_PLATFORMTHEME=xdgdesktopportal`, GTK with `GTK_USE_PORTAL=1`) then get an Aronnax window with an
-Open/Save bar at the bottom. The picker supports Open (single/multiple), Select Folder, Save (with overwrite
-confirmation) and Save Files, and the app's file type filters. Picked files on network shares are returned as
-their gvfs FUSE paths so any app can open them.
+Open/Save bar at the bottom. The picker supports Open and Select Folder (single/multiple), Save and Save Files
+(both ask before replacing files), and the app's file type filters. Picked files on network shares are returned
+as their gvfs FUSE paths so any app can open them.
 
 Named after Professor Aronnax, the narrator of *Twenty Thousand Leagues Under the Seas*, who catalogued
 everything Captain Nemo showed him.
