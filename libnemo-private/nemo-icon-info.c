@@ -37,6 +37,8 @@ pixbuf_toggle_notify (gpointer      info,
 
     if (is_last_ref) {
         icon->sole_owner = TRUE;
+        /* Trade the toggle reference back for a normal one. */
+        g_object_ref (object);
         g_object_remove_toggle_ref (object,
                         pixbuf_toggle_notify,
                         info);
@@ -54,9 +56,7 @@ nemo_icon_info_free (NemoIconInfo *icon)
         g_object_remove_toggle_ref (G_OBJECT (icon->pixbuf),
                                     pixbuf_toggle_notify,
                                     icon);
-    }
-
-    if (icon->pixbuf) {
+    } else if (icon->pixbuf) {
         g_object_unref (icon->pixbuf);
     }
 
@@ -177,7 +177,7 @@ static guint reap_cache_timeout = 0;
 
 #define MICROSEC_PER_SEC ((guint64)1000000L)
 
-static guint time_now;
+static gint64 time_now;
 
 static gboolean
 reap_old_icon (gpointer  key,
@@ -205,7 +205,7 @@ reap_cache (gpointer data)
 {
 	gboolean reapable_icons_left;
 
-	reapable_icons_left = TRUE;
+	reapable_icons_left = FALSE;
 
 	time_now = g_get_monotonic_time ();
 
@@ -286,6 +286,42 @@ icon_key_free (IconKey *key)
 	g_free (key);
 }
 
+#define CACHED_PIXBUF_KEY "nemo-icon-info-cached"
+
+/* The views build icons with emblems from the pixbuf of the plain icon. For
+ * thumbnails that pixbuf is scaled anew each time, so such an icon is never
+ * asked for again and would only fill up the cache. */
+static gboolean
+icon_is_single_use (GIcon *icon)
+{
+    if (G_IS_EMBLEMED_ICON (icon)) {
+        icon = g_emblemed_icon_get_icon (G_EMBLEMED_ICON (icon));
+    }
+
+    return GDK_IS_PIXBUF (icon) &&
+           g_object_get_data (G_OBJECT (icon), CACHED_PIXBUF_KEY) == NULL;
+}
+
+static NemoIconInfo *
+add_to_cache (GHashTable   *cache,
+              GIcon        *icon,
+              int           size,
+              int           scale,
+              NemoIconInfo *icon_info)
+{
+    if (icon_is_single_use (icon)) {
+        return icon_info;
+    }
+
+    if (icon_info->pixbuf != NULL) {
+        g_object_set_data (G_OBJECT (icon_info->pixbuf), CACHED_PIXBUF_KEY, GINT_TO_POINTER (TRUE));
+    }
+
+    g_hash_table_insert (cache, icon_key_new (icon, size, scale), icon_info);
+
+    return nemo_icon_info_ref (icon_info);
+}
+
 NemoIconInfo *
 nemo_icon_info_lookup (GIcon *icon,
                int size,
@@ -302,14 +338,13 @@ nemo_icon_info_lookup (GIcon *icon,
         GdkPixbuf *pixbuf;
 
         IconKey lookup_key;
-        IconKey *key;
         GInputStream *stream;
 
         if (loadable_icon_cache == NULL) {
             loadable_icon_cache = g_hash_table_new_full ((GHashFunc) icon_key_hash,
                                                          (GEqualFunc) icon_key_equal,
                                                          (GDestroyNotify) icon_key_free,
-                                                         (GDestroyNotify) nemo_icon_info_free);
+                                                         (GDestroyNotify) nemo_icon_info_unref);
         }
 
         lookup_key.icon = icon;
@@ -348,21 +383,17 @@ nemo_icon_info_lookup (GIcon *icon,
 
         icon_info = nemo_icon_info_new_for_pixbuf (pixbuf, scale);
 
-        key = icon_key_new (icon, size, scale);
-        g_hash_table_insert (loadable_icon_cache, key, icon_info);
-
         g_clear_object (&pixbuf);
 
-        return nemo_icon_info_ref (icon_info);
+        return add_to_cache (loadable_icon_cache, icon, size, scale, icon_info);
     } else  {
         IconKey lookup_key;
-        IconKey *key;
 
         if (themed_icon_cache == NULL) {
             themed_icon_cache = g_hash_table_new_full ((GHashFunc) icon_key_hash,
                                                        (GEqualFunc) icon_key_equal,
                                                        (GDestroyNotify) icon_key_free,
-                                                       (GDestroyNotify) nemo_icon_info_free);
+                                                       (GDestroyNotify) nemo_icon_info_unref);
         }
 
         lookup_key.icon = icon;
@@ -393,10 +424,7 @@ nemo_icon_info_lookup (GIcon *icon,
         icon_info = nemo_icon_info_new_for_icon_info (gtkicon_info, scale);
         g_object_unref (gtkicon_info);
 
-        key = icon_key_new (icon, size, scale);
-        g_hash_table_insert (themed_icon_cache, key, icon_info);
-
-        return nemo_icon_info_ref (icon_info);
+        return add_to_cache (themed_icon_cache, icon, size, scale, icon_info);
     }
 }
 
@@ -446,6 +474,9 @@ nemo_icon_info_get_pixbuf_nodefault (NemoIconInfo  *icon)
 			g_object_add_toggle_ref (G_OBJECT (res),
 						 pixbuf_toggle_notify,
 						 icon);
+			/* The toggle reference takes the place of ours, or it
+			 * would never become the last one. */
+			g_object_unref (icon->pixbuf);
 		}
 	}
 

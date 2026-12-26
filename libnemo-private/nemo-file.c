@@ -473,6 +473,7 @@ nemo_file_clear_info (NemoFile *file)
 	g_free (file->details->thumbnail_path);
 	file->details->thumbnail_path = NULL;
 	file->details->thumbnailing_failed = FALSE;
+	file->details->lacks_thumbnail_info = FALSE;
     file->details->last_thumbnail_try_mtime = 0;
 
 	file->details->is_launcher = FALSE;
@@ -1817,8 +1818,10 @@ rename_get_info_callback (GObject *source_object,
 		 */
 		existing_file = nemo_directory_find_file_by_name (directory, new_name);
 		if (existing_file != NULL && existing_file != op->file) {
+			nemo_file_ref (existing_file);
 			nemo_file_mark_gone (existing_file);
 			nemo_file_changed (existing_file);
+			nemo_file_unref (existing_file);
 		}
 
 		old_uri = nemo_file_get_uri (op->file);
@@ -2270,6 +2273,39 @@ access_ok (const gchar *path)
 }
 
 static gboolean
+update_thumbnail_info (NemoFile *file,
+		       GFileInfo *info)
+{
+	const char *thumbnail_path;
+	gboolean thumbnailing_failed;
+	gboolean changed;
+
+	changed = FALSE;
+
+	thumbnail_path = g_file_info_get_attribute_byte_string (info, G_FILE_ATTRIBUTE_THUMBNAIL_PATH);
+
+	if (g_strcmp0 (file->details->thumbnail_path, thumbnail_path) != 0) {
+		changed = TRUE;
+		g_free (file->details->thumbnail_path);
+
+        if (show_image_thumbs != NEMO_SPEED_TRADEOFF_NEVER && thumbnail_path != NULL && !access_ok (thumbnail_path)) {
+            file->details->thumbnail_access_problem = TRUE;
+            file->details->thumbnail_path = NULL;
+        } else {
+            file->details->thumbnail_path = g_strdup (thumbnail_path);
+        }
+	}
+
+	thumbnailing_failed = g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_THUMBNAILING_FAILED);
+	if (file->details->thumbnailing_failed != thumbnailing_failed) {
+		changed = TRUE;
+		file->details->thumbnailing_failed = thumbnailing_failed;
+	}
+
+	return changed;
+}
+
+static gboolean
 update_info_internal (NemoFile *file,
 		      GFileInfo *info,
 		      gboolean update_name)
@@ -2282,7 +2318,6 @@ update_info_internal (NemoFile *file,
 	gboolean can_read, can_write, can_execute, can_delete, can_trash, can_rename, can_mount, can_unmount, can_eject;
 	gboolean can_start, can_start_degraded, can_stop, can_poll_for_media, is_media_check_automatic;
 	GDriveStartStopType start_stop_type;
-	gboolean thumbnailing_failed;
 	int uid, gid;
 	goffset size;
 	int sort_order;
@@ -2290,7 +2325,7 @@ update_info_internal (NemoFile *file,
 	time_t trash_time;
 	GTimeVal g_trash_time;
 	const char * time_string;
-	const char *symlink_name, *selinux_context, *name, *thumbnail_path;
+	const char *symlink_name, *selinux_context, *name;
     char *mime_type;
 	GFileType file_type;
 	GIcon *icon;
@@ -2616,24 +2651,10 @@ update_info_internal (NemoFile *file,
 		file->details->icon = g_object_ref (icon);
 	}
 
-	thumbnail_path =  g_file_info_get_attribute_byte_string (info, G_FILE_ATTRIBUTE_THUMBNAIL_PATH);
-
-	if (g_strcmp0 (file->details->thumbnail_path, thumbnail_path) != 0) {
-		changed = TRUE;
-		g_free (file->details->thumbnail_path);
-
-        if (show_image_thumbs != NEMO_SPEED_TRADEOFF_NEVER && thumbnail_path != NULL && !access_ok (thumbnail_path)) {
-            file->details->thumbnail_access_problem = TRUE;
-            file->details->thumbnail_path = NULL;
-        } else {
-            file->details->thumbnail_path = g_strdup (thumbnail_path);
-        }
-	}
-
-	thumbnailing_failed =  g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_THUMBNAILING_FAILED);
-	if (file->details->thumbnailing_failed != thumbnailing_failed) {
-		changed = TRUE;
-		file->details->thumbnailing_failed = thumbnailing_failed;
+	file->details->lacks_thumbnail_info =
+		g_object_get_data (G_OBJECT (info), NEMO_FILE_INFO_WITHOUT_THUMBNAIL) != NULL;
+	if (!file->details->lacks_thumbnail_info) {
+		changed |= update_thumbnail_info (file, info);
 	}
 
     symlink_name = g_file_info_get_attribute_byte_string (info, G_FILE_ATTRIBUTE_STANDARD_SYMLINK_TARGET);
@@ -3184,15 +3205,9 @@ compare_by_type (NemoFile *file_1, NemoFile *file_2, gboolean detailed)
 {
 	gboolean is_directory_1;
 	gboolean is_directory_2;
-	char *type_string_1;
-	char *type_string_2;
-	int result;
+	GQuark attribute;
 
-	/* Directories go first. Then, if mime types are identical,
-	 * don't bother getting strings (for speed). This assumes
-	 * that the string is dependent entirely on the mime type,
-	 * which is true now but might not be later.
-	 */
+	/* Directories go first. */
 	is_directory_1 = nemo_file_is_directory (file_1);
 	is_directory_2 = nemo_file_is_directory (file_2);
 
@@ -3208,74 +3223,18 @@ compare_by_type (NemoFile *file_1, NemoFile *file_2, gboolean detailed)
 		return +1;
 	}
 
-    if (detailed) {
-        type_string_1 = nemo_file_get_detailed_type_as_string (file_1);
-        type_string_2 = nemo_file_get_detailed_type_as_string (file_2);
-    } else {
-        type_string_1 = nemo_file_get_type_as_string (file_1);
-        type_string_2 = nemo_file_get_type_as_string (file_2);
-    }
+	attribute = detailed ? attribute_detailed_type_q : attribute_type_q;
 
-	if (type_string_1 == NULL || type_string_2 == NULL) {
-		if (type_string_1 != NULL) {
-			return -1;
-		}
-
-		if (type_string_2 != NULL) {
-			return 1;
-		}
-
-		return 0;
-	}
-
-	result = g_utf8_collate (type_string_1, type_string_2);
-
-	g_free (type_string_1);
-	g_free (type_string_2);
-
-	return result;
+	return strcmp (nemo_file_peek_sort_collation_key (file_1, attribute),
+		       nemo_file_peek_sort_collation_key (file_2, attribute));
 }
 
 static int
 compare_by_extension (NemoFile *file_1, NemoFile *file_2)
 {
-    const char *name_1, *name_2;
-    char *ext_1, *ext_2;
-    char *ext_1_folded, *ext_2_folded;
-    int result;
-
-    name_1 = nemo_file_peek_display_name (file_1);
-    name_2 = nemo_file_peek_display_name (file_2);
-
-    ext_1 = eel_filename_get_extension_offset (name_1);
-    ext_2 = eel_filename_get_extension_offset (name_2);
-
-    if (ext_1 == NULL && ext_2 == NULL) {
-        return 0;
-    }
-
-    if (ext_1 == NULL) {
-        return -1;
-    }
-
-    if (ext_2 == NULL) {
-        return 1;
-    }
-
-    /* Skip the dot */
-    ext_1++;
-    ext_2++;
-
-    /* Case-insensitive comparison */
-    ext_1_folded = g_utf8_casefold (ext_1, -1);
-    ext_2_folded = g_utf8_casefold (ext_2, -1);
-
-    result = g_utf8_collate (ext_1_folded, ext_2_folded);
-
-    g_free (ext_1_folded);
-    g_free (ext_2_folded);
-
-    return result;
+    /* Files without an extension go first, their key is empty. */
+    return strcmp (nemo_file_peek_sort_collation_key (file_1, attribute_extension_q),
+                   nemo_file_peek_sort_collation_key (file_2, attribute_extension_q));
 }
 
 static int
@@ -3974,7 +3933,8 @@ nemo_file_get_boolean_metadata (NemoFile *file,
 	} else if (g_ascii_strcasecmp (result_as_string, "false") == 0) {
 		result = FALSE;
 	} else {
-		g_error ("boolean metadata with value other than true or false");
+		g_warning ("Metadata %s of %s is neither true nor false: %s",
+			   key, nemo_file_peek_name (file), result_as_string);
 		result = default_metadata;
 	}
 
@@ -4140,6 +4100,13 @@ nemo_file_peek_sort_collation_key (NemoFile *file, GQuark attribute)
 		/* Columns can supply arbitrary bytes, and keys are only
 		 * comparable to other keys, so every value has to produce one. */
 		valid = g_utf8_make_valid (value != NULL ? value : "", -1);
+
+		if (attribute == attribute_extension_q) {
+			char *folded = g_utf8_casefold (valid, -1);
+
+			g_free (valid);
+			valid = folded;
+		}
 
 		g_free (file->details->sort_collation_key);
 		file->details->sort_collation_key = g_utf8_collate_key_for_filename (valid, -1);
@@ -4457,18 +4424,11 @@ get_custom_icon (NemoFile *file)
 GFilesystemPreviewType
 nemo_file_get_filesystem_use_preview (NemoFile *file)
 {
-	GFilesystemPreviewType use_preview;
-	NemoFile *parent;
-
-	parent = nemo_file_get_parent (file);
-	if (parent != NULL) {
-		use_preview = parent->details->filesystem_use_preview;
-		g_object_unref (parent);
-	} else {
-		use_preview = 0;
+	if (nemo_file_is_self_owned (file)) {
+		return G_FILESYSTEM_PREVIEW_TYPE_IF_ALWAYS;
 	}
 
-	return use_preview;
+	return file->details->directory->details->filesystem_use_preview;
 }
 
 static gboolean
@@ -5083,7 +5043,8 @@ nemo_file_get_icon (NemoFile *file,
             g_object_unref (scaled_pixbuf);
 
             return icon;
-		} else if (file->details->thumbnail_path == NULL &&
+		} else if (!file->details->lacks_thumbnail_info &&
+			   file->details->thumbnail_path == NULL &&
 			   file->details->can_read &&
 			   !file->details->is_thumbnailing &&
 			   !file->details->thumbnailing_failed) {
@@ -5242,24 +5203,23 @@ format_date_time (GDateTime             *file_date_time,
 
         now = g_date_time_new_now (current_timezone);
 
-        today_midnight = g_date_time_new (current_timezone,
-                                          g_date_time_get_year (now),
-                                          g_date_time_get_month (now),
-                                          g_date_time_get_day_of_month (now),
-                                          0, 0, 0);
+        /* Not in the local timezone, there a day can have 23 or 25 hours. */
+        today_midnight = g_date_time_new_utc (g_date_time_get_year (now),
+                                              g_date_time_get_month (now),
+                                              g_date_time_get_day_of_month (now),
+                                              0, 0, 0);
 
-        file_date = g_date_time_new (current_timezone,
-                                     g_date_time_get_year (file_date_time),
-                                     g_date_time_get_month (file_date_time),
-                                     g_date_time_get_day_of_month (file_date_time),
-                                     0, 0, 0);
+        file_date = g_date_time_new_utc (g_date_time_get_year (file_date_time),
+                                         g_date_time_get_month (file_date_time),
+                                         g_date_time_get_day_of_month (file_date_time),
+                                         0, 0, 0);
 
         days_ago = g_date_time_difference (today_midnight, file_date) / G_TIME_SPAN_DAY;
 
         use_24 = prefs_current_24h_time_format;
 
 		// Show only the time if date is on today
-		if (days_ago < 1) {
+		if (days_ago == 0) {
 			if (use_24) {
 				/* Translators: Time in 24h format */
 				format = _("%H:%M");
@@ -5269,7 +5229,7 @@ format_date_time (GDateTime             *file_date_time,
 			}
 		}
 		// Show the word "Yesterday" and time if date is on yesterday
-		else if (days_ago < 2) {
+		else if (days_ago == 1) {
 			if (date_format == NEMO_DATE_FORMAT_REGULAR) {
 				// xgettext:no-c-format
 				format = _("Yesterday");
@@ -5288,7 +5248,7 @@ format_date_time (GDateTime             *file_date_time,
 			}
 		}
 		// Show a week day and time if date is in the last week
-		else if (days_ago < 7) {
+		else if (days_ago > 1 && days_ago < 7) {
 			if (date_format == NEMO_DATE_FORMAT_REGULAR) {
 				// xgettext:no-c-format
 				format = _("%A");
@@ -8170,7 +8130,11 @@ nemo_file_updated_deep_count_in_progress (NemoFile *file) {
 	/* Tell link files pointing to this object about the change. */
 	link_files = get_link_files (file);
 	for (node = link_files; node != NULL; node = node->next) {
-		nemo_file_updated_deep_count_in_progress (NEMO_FILE (node->data));
+		/* A link that was dangling when we read it isn't known to
+		 * point to a directory yet. */
+		if (nemo_file_is_directory (NEMO_FILE (node->data))) {
+			nemo_file_updated_deep_count_in_progress (NEMO_FILE (node->data));
+		}
 	}
 	nemo_file_list_free (link_files);
 }
@@ -8196,14 +8160,23 @@ nemo_file_emit_changed (NemoFile *file)
 	/* Send out a signal. */
 	g_signal_emit (file, signals[CHANGED], 0, file);
 
-	/* Tell link files pointing to this object about the change. */
+	if (file->details->notifying_links) {
+		return;
+	}
+
+	/* Tell link files pointing to this object about the change. Links can
+	 * form a ring (a -> b -> c -> a), so skip the ones already doing this. */
+	nemo_file_ref (file);
+	file->details->notifying_links = TRUE;
 	link_files = get_link_files (file);
 	for (p = link_files; p != NULL; p = p->next) {
-		if (p->data != file) {
+		if (!NEMO_FILE (p->data)->details->notifying_links) {
 			nemo_file_changed (NEMO_FILE (p->data));
 		}
 	}
 	nemo_file_list_free (link_files);
+	file->details->notifying_links = FALSE;
+	nemo_file_unref (file);
 }
 
 /**

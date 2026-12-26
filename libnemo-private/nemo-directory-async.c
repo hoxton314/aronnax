@@ -91,6 +91,7 @@ struct DirectoryLoadState {
 	GHashTable *load_mime_list_hash;
 	NemoFile *load_directory_file;
 	int load_file_count;
+	gboolean without_thumbnails;
 };
 
 struct MimeListState {
@@ -126,7 +127,7 @@ struct DeepCountState {
 	GFileEnumerator *enumerator;
 	GFile *deep_count_location;
 	GList *deep_count_subdirectories;
-	GArray *seen_deep_count_inodes;
+	GHashTable *seen_deep_count_inodes;
 	char *fs_id;
 };
 
@@ -617,6 +618,32 @@ monitor_key_compare (gconstpointer a,
 	return 0;
 }
 
+/* The monitors for one file, or with NULL the ones for all files. */
+static GList *
+get_monitors (NemoDirectory *directory,
+	      NemoFile *file)
+{
+	if (file == NULL) {
+		return directory->details->monitor_list;
+	}
+
+	return g_hash_table_lookup (directory->details->file_monitors, file);
+}
+
+static void
+set_monitors (NemoDirectory *directory,
+	      NemoFile *file,
+	      GList *monitors)
+{
+	if (file == NULL) {
+		directory->details->monitor_list = monitors;
+	} else if (monitors != NULL) {
+		g_hash_table_insert (directory->details->file_monitors, file, monitors);
+	} else {
+		g_hash_table_remove (directory->details->file_monitors, file);
+	}
+}
+
 static GList *
 find_monitor (NemoDirectory *directory,
 	      NemoFile *file,
@@ -627,7 +654,7 @@ find_monitor (NemoDirectory *directory,
 	monitor.client = client;
 	monitor.file = file;
 
-	return g_list_find_custom (directory->details->monitor_list,
+	return g_list_find_custom (get_monitors (directory, file),
 				   &monitor,
 				   monitor_key_compare);
 }
@@ -642,8 +669,8 @@ remove_monitor_link (NemoDirectory *directory,
 		monitor = link->data;
 		request_counter_remove_request (directory->details->monitor_counters,
 						monitor->request);
-		directory->details->monitor_list =
-			g_list_remove_link (directory->details->monitor_list, link);
+		set_monitors (directory, monitor->file,
+			      g_list_remove_link (get_monitors (directory, monitor->file), link));
 		g_free (monitor);
 		g_list_free_1 (link);
 	}
@@ -750,8 +777,8 @@ nemo_directory_monitor_add_internal (NemoDirectory *directory,
 	if (file == NULL) {
 		REQUEST_SET_TYPE (monitor->request, REQUEST_FILE_LIST);
 	}
-	directory->details->monitor_list =
-		g_list_prepend (directory->details->monitor_list, monitor);
+	set_monitors (directory, file,
+		      g_list_prepend (get_monitors (directory, file), monitor));
 	request_counter_add_request (directory->details->monitor_counters,
 				     monitor->request);
 
@@ -1137,7 +1164,8 @@ nemo_directory_monitor_remove_internal (NemoDirectory *directory,
 	remove_monitor (directory, file, client);
 
 	if (directory->details->monitor != NULL
-	    && directory->details->monitor_list == NULL) {
+	    && directory->details->monitor_list == NULL
+	    && g_hash_table_size (directory->details->file_monitors) == 0) {
 		nemo_monitor_cancel (directory->details->monitor);
 		directory->details->monitor = NULL;
 	}
@@ -1151,26 +1179,20 @@ FileMonitors *
 nemo_directory_remove_file_monitors (NemoDirectory *directory,
 					 NemoFile *file)
 {
-	GList *result, **list, *node, *next;
+	GList *result, *node;
 	Monitor *monitor;
 
 	g_assert (NEMO_IS_DIRECTORY (directory));
 	g_assert (NEMO_IS_FILE (file));
 	g_assert (file->details->directory == directory);
 
-	result = NULL;
+	result = get_monitors (directory, file);
+	set_monitors (directory, file, NULL);
 
-	list = &directory->details->monitor_list;
-	for (node = directory->details->monitor_list; node != NULL; node = next) {
-		next = node->next;
+	for (node = result; node != NULL; node = node->next) {
 		monitor = node->data;
-
-		if (monitor->file == file) {
-			*list = g_list_remove_link (*list, node);
-			result = g_list_concat (node, result);
-			request_counter_remove_request (directory->details->monitor_counters,
-							monitor->request);
-		}
+		request_counter_remove_request (directory->details->monitor_counters,
+						monitor->request);
 	}
 
 	/* XXX - do we need to remove anything from the work queue? */
@@ -1185,7 +1207,6 @@ nemo_directory_add_file_monitors (NemoDirectory *directory,
 				      NemoFile *file,
 				      FileMonitors *monitors)
 {
-	GList **list;
 	GList *l;
 	Monitor *monitor;
 
@@ -1203,8 +1224,8 @@ nemo_directory_add_file_monitors (NemoDirectory *directory,
 					     monitor->request);
 	}
 
-	list = &directory->details->monitor_list;
-	*list = g_list_concat (*list, (GList *) monitors);
+	set_monitors (directory, file,
+		      g_list_concat (get_monitors (directory, file), (GList *) monitors));
 
 	nemo_directory_add_file_to_work_queue (directory, file);
 
@@ -1533,7 +1554,6 @@ nemo_async_destroying_file (NemoFile *file)
 	gboolean changed;
 	GList *node, *next;
 	ReadyCallback *callback;
-	Monitor *monitor;
 
 	directory = file->details->directory;
 	changed = FALSE;
@@ -1554,16 +1574,11 @@ nemo_async_destroying_file (NemoFile *file)
 	}
 
 	/* Check for monitors. */
-	for (node = directory->details->monitor_list; node != NULL; node = next) {
-		next = node->next;
-		monitor = node->data;
-
-		if (monitor->file == file) {
-			/* Client should have removed monitor earlier. */
-			g_warning ("destroyed file still being monitored");
-			remove_monitor_link (directory, node);
-			changed = TRUE;
-		}
+	while ((node = get_monitors (directory, file)) != NULL) {
+		/* Client should have removed monitor earlier. */
+		g_warning ("destroyed file still being monitored");
+		remove_monitor_link (directory, node);
+		changed = TRUE;
 	}
 
 	/* Check if it's a file that's currently being worked on.
@@ -1642,8 +1657,13 @@ should_get_directory_count_now (NemoFile *file)
 static gboolean
 lacks_info (NemoFile *file)
 {
+	if (file->details->is_gone) {
+		return FALSE;
+	}
+
 	return !file->details->file_info_is_up_to_date
-		&& !file->details->is_gone;
+		|| (file->details->lacks_thumbnail_info
+		    && file->details->load_deferred_attrs > NEMO_FILE_LOAD_DEFERRED_ATTRS_NO);
 }
 
 static gboolean
@@ -1904,7 +1924,6 @@ nemo_directory_has_active_request_for_file (NemoDirectory *directory,
 {
 	GList *node;
 	ReadyCallback *callback;
-	Monitor *monitor;
 
 	for (node = directory->details->call_when_ready_list;
 	     node != NULL; node = node->next) {
@@ -1915,16 +1934,8 @@ nemo_directory_has_active_request_for_file (NemoDirectory *directory,
 		}
 	}
 
-	for (node = directory->details->monitor_list;
-	     node != NULL; node = node->next) {
-		monitor = node->data;
-		if (monitor->file == file ||
-		    monitor->file == NULL) {
-			return TRUE;
-		}
-	}
-
-	return FALSE;
+	return directory->details->monitor_list != NULL ||
+	       get_monitors (directory, file) != NULL;
 }
 
 
@@ -2011,6 +2022,9 @@ more_files_callback (GObject *source_object,
 
 	for (l = files; l != NULL; l = l->next) {
 		info = l->data;
+		if (state->without_thumbnails) {
+			g_object_set_data (G_OBJECT (info), NEMO_FILE_INFO_WITHOUT_THUMBNAIL, GINT_TO_POINTER (TRUE));
+		}
 		directory_load_one (directory, info);
 		g_object_unref (info);
 	}
@@ -2102,6 +2116,8 @@ start_monitoring_file_list (NemoDirectory *directory)
 	state->cancellable = g_cancellable_new ();
 	state->load_mime_list_hash = istr_set_new ();
 	state->load_file_count = 0;
+	/* Elsewhere, asking for each file again would take a round trip. */
+	state->without_thumbnails = g_file_is_native (directory->details->location);
 	
 	g_assert (directory->details->location != NULL);
         state->load_directory_file =
@@ -2115,7 +2131,8 @@ start_monitoring_file_list (NemoDirectory *directory)
 	directory->details->directory_load_in_progress = state;
 	
 	g_file_enumerate_children_async (directory->details->location,
-					 NEMO_FILE_DEFAULT_ATTRIBUTES,
+					 state->without_thumbnails ?
+					 NEMO_FILE_LIST_ATTRIBUTES : NEMO_FILE_DEFAULT_ATTRIBUTES,
 					 0, /* flags */
 					 G_PRIORITY_DEFAULT, /* prio */
 					 state->cancellable,
@@ -2267,6 +2284,14 @@ is_needy (NemoFile *file,
 	}
 	
 	if (directory->details->monitor_counters[request_type_wanted] > 0) {
+		for (node = get_monitors (directory, file);
+		     node != NULL; node = node->next) {
+			monitor = node->data;
+			if (REQUEST_WANTS_TYPE (monitor->request, request_type_wanted)) {
+				return TRUE;
+			}
+		}
+
 		for (node = directory->details->monitor_list;
 		     node != NULL; node = node->next) {
 			monitor = node->data;
@@ -2530,37 +2555,17 @@ directory_count_start (NemoDirectory *directory,
 	g_object_unref (location);
 }
 
-static inline gboolean
+/* Returns TRUE if the file was counted before, as another hard link. */
+static gboolean
 seen_inode (DeepCountState *state,
 	    GFileInfo *info)
-{
-	guint64 inode, inode2;
-	guint i;
-
-	inode = g_file_info_get_attribute_uint64 (info, G_FILE_ATTRIBUTE_UNIX_INODE);
-
-	if (inode != 0) {
-		for (i = 0; i < state->seen_deep_count_inodes->len; i++) {
-			inode2 = g_array_index (state->seen_deep_count_inodes, guint64, i);
-			if (inode == inode2) {
-				return TRUE;
-			}
-		}
-	}
-
-	return FALSE;
-}
-
-static inline void
-mark_inode_as_seen (DeepCountState *state,
-		    GFileInfo *info)
 {
 	guint64 inode;
 
 	inode = g_file_info_get_attribute_uint64 (info, G_FILE_ATTRIBUTE_UNIX_INODE);
-	if (inode != 0) {
-		g_array_append_val (state->seen_deep_count_inodes, inode);
-	}
+
+	return inode != 0 &&
+	       !g_hash_table_add (state->seen_deep_count_inodes, g_memdup (&inode, sizeof (inode)));
 }
 
 static void
@@ -2573,9 +2578,6 @@ deep_count_one (DeepCountState *state,
 	const char *id;
     gboolean hidden;
 	is_seen_inode = seen_inode (state, info);
-	if (!is_seen_inode) {
-		mark_inode_as_seen (state, info);
-	}
 
 	file = state->directory->details->deep_count_file;
 
@@ -2626,7 +2628,7 @@ deep_count_state_free (DeepCountState *state)
 		g_object_unref (state->deep_count_location);
 	}
 	g_list_free_full (state->deep_count_subdirectories, g_object_unref);
-	g_array_free (state->seen_deep_count_inodes, TRUE);
+	g_hash_table_destroy (state->seen_deep_count_inodes);
 	g_free (state->fs_id);
 	g_free (state);
 }
@@ -2869,7 +2871,7 @@ deep_count_start (NemoDirectory *directory,
 	state = g_new0 (DeepCountState, 1);
 	state->directory = directory;
 	state->cancellable = g_cancellable_new ();
-	state->seen_deep_count_inodes = g_array_new (FALSE, TRUE, sizeof (guint64));
+	state->seen_deep_count_inodes = g_hash_table_new_full (g_int64_hash, g_int64_equal, g_free, NULL);
 
 	directory->details->deep_count_in_progress = state;
 	
@@ -2877,7 +2879,7 @@ deep_count_start (NemoDirectory *directory,
 	state->fs_id = NULL;
 	g_file_query_info_async (location,
 				 G_FILE_ATTRIBUTE_ID_FILESYSTEM,
-				 G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+				 0, /* for a link, we count what is in its target */
 				 G_PRIORITY_DEFAULT,
 				 NULL,
 				 deep_count_got_info,
@@ -4145,8 +4147,9 @@ filesystem_info_state_free (FilesystemInfoState *state)
 static void
 got_filesystem_info (FilesystemInfoState *state, GFileInfo *info)
 {
-	NemoDirectory *directory;
+	NemoDirectory *directory, *contents;
 	NemoFile *file;
+	GFile *location;
 
 	/* careful here, info may be NULL */
 
@@ -4163,6 +4166,14 @@ got_filesystem_info (FilesystemInfoState *state, GFileInfo *info)
 			g_file_info_get_attribute_uint32 (info, G_FILE_ATTRIBUTE_FILESYSTEM_USE_PREVIEW);
 		file->details->filesystem_readonly = 
 			g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_FILESYSTEM_READONLY);
+
+		location = nemo_file_get_location (file);
+		contents = nemo_directory_get_existing (location);
+		if (contents != NULL) {
+			contents->details->filesystem_use_preview = file->details->filesystem_use_preview;
+			nemo_directory_unref (contents);
+		}
+		g_object_unref (location);
 	}
 	
 	nemo_directory_async_state_changed (directory);
@@ -4263,6 +4274,9 @@ extension_info_cancel (NemoDirectory *directory)
         directory->details->extension_info_closure = NULL;
 
 		async_job_end (directory, "extension info");
+
+		/* Taken in extension_info_start (). */
+		nemo_directory_unref (directory);
 	}
 }
 	
@@ -4283,8 +4297,6 @@ extension_info_stop (NemoDirectory *directory)
 
 		/* The info is not wanted, so stop it. */
 		extension_info_cancel (directory);
-
-        nemo_directory_unref (directory);
 	}
 }
 
@@ -4598,6 +4610,15 @@ cancel_favorite_check_for_file (NemoDirectory *directory,
 }
 
 static void
+cancel_extension_info_for_file (NemoDirectory *directory,
+				NemoFile      *file)
+{
+	if (directory->details->extension_info_file == file) {
+		extension_info_cancel (directory);
+	}
+}
+
+static void
 cancel_thumbnail_for_file (NemoDirectory *directory,
 			   NemoFile      *file)
 {
@@ -4710,6 +4731,9 @@ nemo_directory_cancel_loading_file_attributes (NemoDirectory      *directory,
 	}
 	if (REQUEST_WANTS_TYPE (request, REQUEST_LINK_INFO)) {
 		cancel_link_info_for_file (directory, file);
+	}
+	if (REQUEST_WANTS_TYPE (request, REQUEST_EXTENSION_INFO)) {
+		cancel_extension_info_for_file (directory, file);
 	}
 	if (REQUEST_WANTS_TYPE (request, REQUEST_THUMBNAIL)) {
 		cancel_thumbnail_for_file (directory, file);

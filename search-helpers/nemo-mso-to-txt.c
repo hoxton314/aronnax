@@ -18,13 +18,14 @@
 #include <glib/gprintf.h>
 #include <libgsf-1/gsf/gsf.h>
 
+#include "nemo-xml-text.h"
+
 static const gchar *SKIPFILES[] = {
     "styles.xml",
     "theme",
     "_rels",
     "printerSettings",
     "media",
-    "drawings"
     // docx
     "settings.xml",
     "app.xml",
@@ -108,33 +109,6 @@ iterate_thru_levels (GString   *collective,
     }
 }
 
-gchar *
-run_regex_replace (const gchar  *pattern,
-                   gchar        *input,
-                   const gchar  *replacement,
-                   GError      **error)
-{
-    GRegex *re;
-    gchar *out;
-
-    out = NULL;
-
-    re = g_regex_new (pattern,
-                      G_REGEX_OPTIMIZE,
-                      0,
-                      error);
-
-    if (re == NULL) {
-        return NULL;
-    }
-
-    out = g_regex_replace_literal (re, input, -1, 0, replacement, 0, error);
-    g_free (input);
-    g_regex_unref (re);
-
-    return out;
-}
-
 int
 main (int argc, char *argv[])
 {
@@ -189,10 +163,26 @@ main (int argc, char *argv[])
         goto out;
     }
 
+    // Paragraphs, cells and breaks separate words, other markup may be inside of one.
+    content = run_regex_replace ("(?=</(w:p|a:p|si|c|text|w:tc|a:tc)>|<(w:br|w:cr|w:tab|a:br)[ />])",
+                                 content,
+                                 " ",
+                                 &error);
+
+    if (content == NULL) {
+        goto out;
+    }
+
     content = run_regex_replace ("<[^>]+>",
                                  content,
                                  "",
                                  &error);
+
+    if (content == NULL) {
+        goto out;
+    }
+
+    content = decode_entities (content, &error);
 
     if (content == NULL) {
         goto out;

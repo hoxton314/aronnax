@@ -185,6 +185,7 @@ check_entry_text (NemoQueryEditor *editor)
         gtk_style_context_remove_class (gtk_widget_get_style_context (editor->priv->file_entry), "error");
         filename_ok = TRUE;
     }
+    g_clear_error (&error);
 
     if (nemo_query_has_content_pattern (query) &&
         !nemo_search_engine_check_content_pattern (query, &error)) {
@@ -210,6 +211,7 @@ static void
 entry_activate_cb (GtkWidget *entry, NemoQueryEditor *editor)
 {
     g_clear_handle_id (&editor->priv->typing_timeout_id, g_source_remove);
+    check_entry_text (editor);
 
     if (!gtk_entry_get_icon_activatable (GTK_ENTRY (editor->priv->file_entry), GTK_ENTRY_ICON_SECONDARY)) {
         return;

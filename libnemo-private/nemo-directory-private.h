@@ -80,12 +80,19 @@ struct NemoDirectoryDetails
 	NemoFileQueue *low_priority_queue;
 	NemoFileQueue *extension_queue;
 
+	/* The one known for the file of this directory. Kept here because it's
+	 * needed for each file in it, and finding that file takes a while. */
+	GFilesystemPreviewType filesystem_use_preview;
+
 	/* These lists are going to be pretty short.  If we think they
 	 * are going to get big, we can use hash tables instead.
 	 */
 	GList *call_when_ready_list;
 	RequestCounter call_when_ready_counters;
 	GList *monitor_list;
+	/* The monitors for a single file, by file. A search can add
+	 * a lot of these. */
+	GHashTable *file_monitors;
 	RequestCounter monitor_counters;
 	guint call_ready_idle_id;
 

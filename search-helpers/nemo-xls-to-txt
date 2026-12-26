@@ -1,14 +1,19 @@
 #!/usr/bin/python3
 import sys
-import xlrd
 import locale
+
+try:
+    import xlrd
+except ImportError as e:
+    print("xlrd is needed to read xls files: %s" % e, file=sys.stderr)
+    exit(127)
 
 path = sys.argv[1]
 
 try:
     book = xlrd.open_workbook(path)
 except Exception as e:
-    print("Can't read '%s': %s" % (path, e))
+    print("Can't read '%s': %s" % (path, e), file=sys.stderr)
     exit(1)
 
 date_format = locale.nl_langinfo(locale.D_FMT)
