@@ -1401,6 +1401,13 @@ run_simple_dialog_va (CommonJob *job,
 					     NULL);
 	res = data->result;
 
+	if (res >= 0 &&
+	    (strcmp (data->button_titles[res], SKIP) == 0 ||
+	     strcmp (data->button_titles[res], SKIP_ALL) == 0 ||
+	     strcmp (data->button_titles[res], _("_Skip files")) == 0)) {
+		nemo_progress_info_set_incomplete (job->progress);
+	}
+
 	g_free (data->button_titles);
 	g_free (data);
 
@@ -6549,7 +6556,7 @@ report_link_progress (CopyMoveJob *link_job, int total, int left)
 							  "Making links to %'d files",
 							  left), left));
 
-	nemo_progress_info_set_progress (job->progress, left, total);
+	nemo_progress_info_set_progress (job->progress, total - left, total);
 }
 
 static char *
