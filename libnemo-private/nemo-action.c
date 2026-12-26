@@ -19,6 +19,8 @@
 
 #include "nemo-action.h"
 #include "nemo-action-symbols.h"
+#include <eel/eel-gnome-extensions.h>
+#include <eel/eel-stock-dialogs.h>
 #include <eel/eel-string.h>
 #include <eel/eel-vfs-extensions.h>
 #include <eel/eel-gtk-extensions.h>
@@ -1552,26 +1554,23 @@ nemo_action_activate (NemoAction *action,
     DEBUG ("Action Spawning: %s", exec->str);
 
     if (priv->run_in_terminal) {
-        gint argcp;
         gchar **argvp;
 
-        if (g_shell_parse_argv (exec->str, &argcp, &argvp, &error)) {
-            nemo_launch_application_from_command_array (gdk_screen_get_default (),
-                                                        argvp[0],
-                                                        TRUE,
-                                                        (const char * const *)(argvp + sizeof (gchar)));
+        if (g_shell_parse_argv (exec->str, NULL, &argvp, &error)) {
+            eel_gnome_open_terminal_on_screen ((const gchar * const *) argvp,
+                                               gdk_screen_get_default (),
+                                               &error);
             g_strfreev (argvp);
-        } else {
-            DEBUG ("Could not parse arguments terminal launch.  Possibly turn off Quotes and remove any from your Exec line: %s\n",
-                   error->message);
-            g_error_free (error);
         }
     } else {
-        if (!g_spawn_command_line_async (exec->str, &error)) {
-            DEBUG ("Error spawning action: %s\n",
-                   error->message);
-            g_error_free (error);
-        }
+        g_spawn_command_line_async (exec->str, &error);
+    }
+
+    if (error != NULL) {
+        eel_show_error_dialog (_("There was an error launching the application."),
+                               error->message,
+                               window);
+        g_error_free (error);
     }
 
     g_string_free (exec, TRUE);

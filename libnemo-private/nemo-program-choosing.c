@@ -206,7 +206,18 @@ launch_application_from_command_internal (const gchar *full_command,
 	GdkDisplay *display;
 
 	if (use_terminal) {
-		eel_gnome_open_terminal_on_screen (full_command, screen);
+		g_auto(GStrv) argv = NULL;
+		g_autoptr(GError) error = NULL;
+
+		/* The command is written like the Exec key of a desktop file, where %% is a percent sign. */
+		g_auto(GStrv) parts = g_strsplit (full_command, "%%", -1);
+		g_autofree char *command_line = g_strjoinv ("%", parts);
+
+		if (!g_shell_parse_argv (command_line, NULL, &argv, &error) ||
+		    !eel_gnome_open_terminal_on_screen ((const char * const *) argv, screen, &error)) {
+			eel_show_error_dialog (_("There was an error launching the application."),
+					       error->message, NULL);
+		}
 	} else {
 		app = g_app_info_create_from_commandline (full_command, NULL, 0, NULL);
 

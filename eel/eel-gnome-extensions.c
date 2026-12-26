@@ -30,136 +30,184 @@
 
 #include "eel-gnome-extensions.h"
 
+#include <glib/gi18n-lib.h>
 #include <gtk/gtk.h>
 
-/* Adapted from gio - gdesktopappinfo.c - prepend_terminal_to_vector */
+/* Adapted from gio - gdesktopappinfo.c - prepend_terminal_to_vector. Each one takes
+ * a command as separate arguments after exec_arg. */
 static const struct {
     const char *exec;
     const char *exec_arg;
-    const gboolean escape_command;
 } known_terminals[] = {
-    { "alacritty", "-e", TRUE },
-    { "color-xterm", "-e", TRUE },
-    { "dtterm", "-e", TRUE },
-    { "foot", "--", FALSE },
-    { "gnome-terminal", "--", FALSE },
-    { "kgx", "-e", TRUE },
-    { "kitty", "--", FALSE },
-    { "konsole", "-e", TRUE },
-    { "lxterminal", "-e", TRUE },
-    { "mate-terminal", "-x", TRUE },
-    { "nxterm", "-e", TRUE },
-    { "rxvt", "-e", TRUE },
-    { "sakura", "-x", TRUE },
-    { "st", "-e", TRUE },
-    { "terminator", "-x", TRUE },
-    { "terminology", "-e", TRUE },
-    { "tilix", "-e", TRUE },
-    { "velocitty", "--", FALSE },
-    { "wezterm", "--", TRUE },
-    { "xfce4-terminal", "-x", FALSE },
-    { "xterm", "-e", TRUE },
+    { "xdg-terminal-exec", "" },
+    { "alacritty", "-e" },
+    { "color-xterm", "-e" },
+    { "dtterm", "-e" },
+    { "foot", "--" },
+    { "ghostty", "-e" },
+    { "gnome-terminal", "--" },
+    { "kgx", "-e" },
+    { "kitty", "--" },
+    { "konsole", "-e" },
+    { "lxterminal", "-e" },
+    { "mate-terminal", "-x" },
+    { "nxterm", "-e" },
+    { "ptyxis", "--" },
+    { "rxvt", "-e" },
+    { "sakura", "-e" },
+    { "st", "-e" },
+    { "terminator", "-x" },
+    { "terminology", "-e" },
+    { "tilix", "-e" },
+    { "velocitty", "--" },
+    { "wezterm", "start --" },
+    { "xfce4-terminal", "-x" },
+    { "xterm", "-e" },
 };
 
-static char *
-prepend_terminal_to_command_line (const char *command_line)
+static void
+append_words (GPtrArray   *argv,
+              const gchar *words)
 {
-    GSettings *settings;
-    GString *prefix = NULL;
-    gchar *terminal = NULL;
-    gchar *ret = NULL;
-    GString *escaped_command_line = NULL;
+    gchar **split;
     gint i;
 
-    g_return_val_if_fail (command_line != NULL, g_strdup (command_line));
-
-    settings = g_settings_new ("org.cinnamon.desktop.default-applications.terminal");
-    terminal = g_settings_get_string (settings, "exec");
-
-    if (terminal != NULL) {
-        for (i = 0; i < G_N_ELEMENTS (known_terminals); i++) {
-            if (g_strcmp0 (known_terminals[i].exec, terminal) == 0) {
-                gchar *tmp = g_strdup_printf ("%s %s", known_terminals[i].exec, known_terminals[i].exec_arg);
-                prefix = g_string_new (tmp);
-                g_free (tmp);
-                break;
-            }
-        }
+    if (!g_shell_parse_argv (words, NULL, &split, NULL)) {
+        return;
     }
 
-    if (prefix == NULL) {
-        gchar *term_path = NULL;
-
-        for (i = 0; i < G_N_ELEMENTS (known_terminals); i++) {
-            term_path = g_find_program_in_path (known_terminals[i].exec);
-            if (term_path != NULL) {
-                gchar *tmp = g_strdup_printf ("%s %s", known_terminals[i].exec, known_terminals[i].exec_arg);
-                prefix = g_string_new (tmp);
-                g_free (tmp);
-                break;
-            }
-        }
-        g_free (term_path);
+    for (i = 0; split[i] != NULL; i++) {
+        g_ptr_array_add (argv, g_strdup (split[i]));
     }
 
-    // Escape space characters in the command line if needed
-    if (prefix != NULL && known_terminals[i].escape_command) {
-        escaped_command_line = g_string_new("");
-        for (const gchar *p = command_line; *p != '\0'; p++) {
-            if (*p == ' ') {
-                g_string_append(escaped_command_line, "\\ ");
-            } else {
-                g_string_append_c(escaped_command_line, *p);
-            }
-        }
-    }
-
-    if (escaped_command_line == NULL) {
-        escaped_command_line = g_string_new (command_line);
-    }
-
-    g_object_unref (settings);
-
-    ret = g_strdup_printf ("%s %s", prefix->str, escaped_command_line->str);
-    g_string_free (prefix, TRUE);
-    g_free (terminal);
-    g_string_free (escaped_command_line, TRUE);
-
-    return ret;
+    g_strfreev (split);
 }
 
-/* Return a command string containing the path to a terminal on this system. */
-
-void
-eel_gnome_open_terminal_on_screen (const gchar *command,
-                                   GdkScreen   *screen)
+static const gchar *
+get_known_exec_arg (const gchar *exec)
 {
-    gchar *command_line;
-    GAppInfo *app;
-    GdkAppLaunchContext *ctx;
-    GError *error = NULL;
-    GdkDisplay *display;
+    g_autofree gchar *name = g_path_get_basename (exec);
+    guint i;
 
-    command_line = prepend_terminal_to_command_line (command);
+    for (i = 0; i < G_N_ELEMENTS (known_terminals); i++) {
+        if (g_strcmp0 (known_terminals[i].exec, name) == 0) {
+            return known_terminals[i].exec_arg;
+        }
+    }
 
-    app = g_app_info_create_from_commandline (command_line, NULL, 0, &error);
+    return NULL;
+}
 
-	if (app != NULL && screen != NULL) {
-		display = gdk_screen_get_display (screen);
-		ctx = gdk_display_get_app_launch_context (display);
-		gdk_app_launch_context_set_screen (ctx, screen);
+static gboolean
+append_configured_terminal (GPtrArray *argv)
+{
+    g_autoptr(GSettings) settings = g_settings_new ("org.cinnamon.desktop.default-applications.terminal");
+    g_autoptr(GVariant) user_exec_arg = g_settings_get_user_value (settings, "exec-arg");
+    g_autofree gchar *exec = g_settings_get_string (settings, "exec");
+    g_autofree gchar *path = NULL;
+    const gchar *exec_arg;
 
-		g_app_info_launch (app, NULL, G_APP_LAUNCH_CONTEXT (ctx), &error);
+    append_words (argv, exec);
+    if (argv->len == 0) {
+        return FALSE;
+    }
 
-		g_object_unref (app);
-		g_object_unref (ctx);
-	}
+    path = g_find_program_in_path (argv->pdata[0]);
+    exec_arg = get_known_exec_arg (argv->pdata[0]);
 
-	if (error != NULL) {
-		g_message ("Could not start application on terminal: %s", error->message);
+    /* exec-arg defaults to what gnome-terminal wants, so it only says something about
+     * another terminal once it's set. An empty one is a terminal that can't be given
+     * a command, like a wrapper script that only takes a folder to open. */
+    if (exec_arg == NULL) {
+        exec_arg = user_exec_arg != NULL ? g_variant_get_string (user_exec_arg, NULL) : "-e";
+        if (*exec_arg == '\0') {
+            exec_arg = NULL;
+        }
+    }
 
-		g_error_free (error);
-	}
+    if (path == NULL || exec_arg == NULL) {
+        g_ptr_array_set_size (argv, 0);
+        return FALSE;
+    }
 
-    g_free (command_line);
+    append_words (argv, exec_arg);
+    return TRUE;
+}
+
+static gboolean
+append_installed_terminal (GPtrArray *argv)
+{
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS (known_terminals); i++) {
+        g_autofree gchar *path = g_find_program_in_path (known_terminals[i].exec);
+
+        if (path != NULL) {
+            g_ptr_array_add (argv, g_strdup (known_terminals[i].exec));
+            append_words (argv, known_terminals[i].exec_arg);
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+/* The command line follows the rules of the Exec key of desktop files. */
+static gchar *
+quote_command_line (GPtrArray *argv)
+{
+    GString *command_line = g_string_new (NULL);
+    guint i;
+
+    for (i = 0; i < argv->len; i++) {
+        g_autofree gchar *quoted = g_shell_quote (argv->pdata[i]);
+
+        if (i > 0) {
+            g_string_append_c (command_line, ' ');
+        }
+        g_string_append (command_line, quoted);
+    }
+
+    g_string_replace (command_line, "%", "%%", 0);
+
+    return g_string_free (command_line, FALSE);
+}
+
+gboolean
+eel_gnome_open_terminal_on_screen (const gchar * const *command,
+                                   GdkScreen           *screen,
+                                   GError             **error)
+{
+    g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func (g_free);
+    g_autofree gchar *command_line = NULL;
+    g_autofree gchar *name = NULL;
+    g_autoptr(GAppInfo) app = NULL;
+    g_autoptr(GdkAppLaunchContext) ctx = NULL;
+    gint i;
+
+    g_return_val_if_fail (command != NULL && command[0] != NULL, FALSE);
+    g_return_val_if_fail (screen != NULL, FALSE);
+
+    if (!append_configured_terminal (argv) && !append_installed_terminal (argv)) {
+        g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                             _("No terminal that can run a command was found."));
+        return FALSE;
+    }
+
+    for (i = 0; command[i] != NULL; i++) {
+        g_ptr_array_add (argv, g_strdup (command[i]));
+    }
+
+    command_line = quote_command_line (argv);
+    name = g_path_get_basename (argv->pdata[0]);
+
+    app = g_app_info_create_from_commandline (command_line, name, G_APP_INFO_CREATE_NONE, error);
+    if (app == NULL) {
+        return FALSE;
+    }
+
+    ctx = gdk_display_get_app_launch_context (gdk_screen_get_display (screen));
+    gdk_app_launch_context_set_screen (ctx, screen);
+
+    return g_app_info_launch (app, NULL, G_APP_LAUNCH_CONTEXT (ctx), error);
 }
