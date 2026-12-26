@@ -64,7 +64,7 @@ jobs:
 
       - name: Build
         run: |
-          meson setup build --buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false -Dgtk_layer_shell=true
+          meson setup build --prefix=/usr --buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false -Dgtk_layer_shell=true
           meson compile -C build
 
       # Leaks are not checked: GTK and fontconfig keep a lot until the process ends.
@@ -73,6 +73,15 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0
           GDK_BACKEND: x11
         run: xvfb-run -a meson test -C build --print-errorlogs
+
+      # Needs the installed schemas and a session bus of its own.
+      - name: Test the file chooser portal
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          GDK_BACKEND: x11
+        run: |
+          meson install -C build --quiet
+          xvfb-run -a dbus-run-session -- test/test-portal.py /usr/bin/aronnax
 
   lint:
     runs-on: ubuntu-latest
