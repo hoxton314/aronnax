@@ -283,8 +283,11 @@ nemo_icon_canvas_item_set_property (GObject        *object,
 	AtkObject *accessible;
 
 	item = NEMO_ICON_CANVAS_ITEM (object);
-	accessible = atk_gobject_accessible_for_object (G_OBJECT (item));
 	details = item->details;
+	/* Asking for it creates one, and with it a copy of the text. Leave that
+	 * for assistive technologies to do. */
+	accessible = nemo_icon_canvas_item_has_accessible (item) ?
+		atk_gobject_accessible_for_object (G_OBJECT (item)) : NULL;
 
 	switch (property_id) {
 
@@ -332,8 +335,10 @@ nemo_icon_canvas_item_set_property (GObject        *object,
 		details->is_highlighted_for_selection = g_value_get_boolean (value);
 		nemo_icon_canvas_item_invalidate_label_size (item);
 
-		atk_object_notify_state_change (accessible, ATK_STATE_SELECTED,
-						details->is_highlighted_for_selection);
+		if (accessible != NULL) {
+			atk_object_notify_state_change (accessible, ATK_STATE_SELECTED,
+							details->is_highlighted_for_selection);
+		}
 
 		break;
 
@@ -344,7 +349,7 @@ nemo_icon_canvas_item_set_property (GObject        *object,
 		details->is_highlighted_as_keyboard_focus = g_value_get_boolean (value);
 
 		if (details->is_highlighted_as_keyboard_focus) {
-			atk_focus_tracker_notify (accessible);
+			atk_focus_tracker_notify (atk_gobject_accessible_for_object (G_OBJECT (item)));
 		}
 		break;
 
@@ -2008,6 +2013,13 @@ nemo_icon_canvas_item_hit_test_rectangle (NemoIconCanvasItem *item, EelIRect can
 	g_return_val_if_fail (NEMO_IS_ICON_CANVAS_ITEM (item), FALSE);
 
 	return hit_test (item, canvas_rect);
+}
+
+gboolean
+nemo_icon_canvas_item_has_accessible (NemoIconCanvasItem *item)
+{
+	/* Created along with it */
+	return item->details->text_util != NULL;
 }
 
 const char *

@@ -118,6 +118,9 @@ struct _EelCanvasItem {
 	/* Parent canvas group for this item (a EelCanvasGroup) */
 	EelCanvasItem *parent;
 
+	/* This item's link in the parent's item_list */
+	GList *link;
+
 	/* Bounding box for this item (in canvas coordinates) */
 	double x1, y1, x2, y2;
 

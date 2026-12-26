@@ -354,6 +354,8 @@ static void     trash_or_delete_files                          (GtkWindow       
 static void     load_directory                                 (NemoView      *view,
 								NemoDirectory    *directory);
 static void     nemo_view_apply_filter                         (NemoView      *view);
+static void     apply_filter_to_files                          (NemoView      *view,
+								gboolean       matching);
 static void     reset_filter_state                             (NemoView      *view);
 
 static void     nemo_view_merge_menus                      (NemoView      *view);
@@ -2059,6 +2061,9 @@ new_folder_data_new (NemoView *directory_view)
 {
 	NewFolderData *data;
 
+	/* The new file would most likely not match, and couldn't be renamed */
+	nemo_view_clear_filter (directory_view);
+
 	data = g_new (NewFolderData, 1);
 	data->directory_view = directory_view;
 	data->added_locations = g_hash_table_new_full (g_file_hash, (GEqualFunc)g_file_equal,
@@ -2782,7 +2787,8 @@ nemo_view_init (NemoView *view)
 				       NULL);
 
 	view->details->filter_score_cache =
-		g_hash_table_new (g_direct_hash, g_direct_equal);
+		g_hash_table_new_full (g_direct_hash, g_direct_equal,
+				       (GDestroyNotify) nemo_file_unref, NULL);
 
 	gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (view),
 					GTK_POLICY_AUTOMATIC,
@@ -4069,10 +4075,11 @@ queue_pending_files (NemoView *view,
 	 * show progressively. */
 	view->details->loading_pending_held += g_list_length (files);
 
+	g_autoptr(GFile) location = nemo_directory_get_location (directory);
 	gboolean schedule = !view->details->loading ||
 	                    nemo_directory_are_all_files_seen (directory) ||
 	                    nemo_directory_is_in_search (directory) ||
-	                    !g_file_is_native (nemo_directory_get_location (directory)) ||
+	                    !g_file_is_native (location) ||
 	                    view->details->loading_pending_held > MAX_LOADING_PENDING_HELD;
 
 	if (schedule) {
@@ -4262,8 +4269,7 @@ load_error_callback (NemoDirectory *directory,
 	 */
 	nemo_view_stop_loading (view);
 
-    nemo_window_back_or_forward (NEMO_WINDOW (view->details->window),
-                                 TRUE, 0, FALSE);
+    nemo_window_slot_back_or_forward (view->details->slot, TRUE, 0, 0);
 
 	/* Emit a signal to tell subclasses that a load error has
 	 * occurred, so they can handle it in the UI.
@@ -4585,11 +4591,20 @@ directory_in_selection (NemoView *view, GList *selection)
 static void
 trash_or_delete_done_cb (GHashTable *debuting_uris,
 			 gboolean user_cancel,
-			 NemoView *view)
+			 gpointer user_data)
 {
-	if (user_cancel) {
-		view->details->selection_was_removed = FALSE;
+	GWeakRef *view_ref = user_data;
+	NemoView *view = g_weak_ref_get (view_ref);
+
+	if (view != NULL) {
+		if (user_cancel) {
+			view->details->selection_was_removed = FALSE;
+		}
+		g_object_unref (view);
 	}
+
+	g_weak_ref_clear (view_ref);
+	g_free (view_ref);
 }
 
 static void
@@ -4600,6 +4615,7 @@ trash_or_delete_files (GtkWindow *parent_window,
 {
 	GList *locations;
 	const GList *node;
+	GWeakRef *view_ref;
 
 	locations = NULL;
 	for (node = files; node != NULL; node = node->next) {
@@ -4609,10 +4625,14 @@ trash_or_delete_files (GtkWindow *parent_window,
 
 	locations = g_list_reverse (locations);
 
+	/* The job can outlive the view, waiting in the queue or for an answer */
+	view_ref = g_new0 (GWeakRef, 1);
+	g_weak_ref_init (view_ref, view);
+
 	nemo_file_operations_trash_or_delete (locations,
 						  parent_window,
-						  (NemoDeleteCallback) trash_or_delete_done_cb,
-						  view);
+						  trash_or_delete_done_cb,
+						  view_ref);
 	g_list_free_full (locations, g_object_unref);
 }
 
@@ -10994,7 +11014,7 @@ nemo_view_get_filter_match (NemoView *view, NemoFile *file)
     if (display_name == NULL) {
         result = NEMO_FILTER_NO_MATCH;
         g_hash_table_insert (view->details->filter_score_cache,
-                             file, GINT_TO_POINTER (result));
+                             nemo_file_ref (file), GINT_TO_POINTER (result));
         return result;
     }
 
@@ -11005,7 +11025,7 @@ nemo_view_get_filter_match (NemoView *view, NemoFile *file)
         g_free (stripped);
         result = NEMO_FILTER_NO_MATCH;
         g_hash_table_insert (view->details->filter_score_cache,
-                             file, GINT_TO_POINTER (result));
+                             nemo_file_ref (file), GINT_TO_POINTER (result));
         return result;
     }
 
@@ -11023,7 +11043,7 @@ nemo_view_get_filter_match (NemoView *view, NemoFile *file)
     }
 
     g_hash_table_insert (view->details->filter_score_cache,
-                         file, GINT_TO_POINTER (result));
+                         nemo_file_ref (file), GINT_TO_POINTER (result));
 
     return result;
 }
@@ -11063,8 +11083,11 @@ apply_filter_debounce_cb (gpointer data)
 
     view->details->filter_debounce_id = 0;
 
+    /* Highlighting the matches and sorting by them goes through every file
+     * that's shown, so get rid of the others first. */
+    apply_filter_to_files (view, FALSE);
     NEMO_VIEW_CLASS (G_OBJECT_GET_CLASS (view))->update_filter_text (view, view->details->filter_text);
-    nemo_view_apply_filter (view);
+    apply_filter_to_files (view, TRUE);
 
     if (view->details->filter_active) {
         NEMO_VIEW_CLASS (G_OBJECT_GET_CLASS (view))->select_first (view);
@@ -11434,34 +11457,59 @@ nemo_view_activate_filter (NemoView *view, GdkEventKey *event)
 }
 
 static void
-nemo_view_apply_filter (NemoView *view)
+apply_filter_to_directory (NemoView      *view,
+                           NemoDirectory *directory,
+                           gboolean       matching)
 {
-    NemoDirectory *directory;
     GList *all_files, *l;
 
-    directory = view->details->model;
-
-    if (directory == NULL) {
-        return;
-    }
-
     all_files = nemo_directory_get_file_list (directory);
-
-    g_signal_emit (view, signals[BEGIN_FILE_CHANGES], 0);
 
     for (l = all_files; l != NULL; l = l->next) {
         NemoFile *file = l->data;
 
-        if (nemo_view_should_show_file (view, file)) {
-            g_signal_emit (view, signals[ADD_FILE], 0, file, directory);
-        } else {
-            g_signal_emit (view, signals[REMOVE_FILE], 0, file, directory);
+        if (nemo_view_should_show_file (view, file) == matching) {
+            g_signal_emit (view, signals[matching ? ADD_FILE : REMOVE_FILE], 0, file, directory);
+        }
+    }
+
+    nemo_file_list_free (all_files);
+}
+
+/* Adds the files that match, or removes those that don't. */
+static void
+apply_filter_to_files (NemoView *view,
+                       gboolean  matching)
+{
+    GList *subdirectories, *l;
+
+    if (view->details->model == NULL) {
+        return;
+    }
+
+    subdirectories = nemo_directory_list_copy (view->details->subdirectory_list);
+
+    g_signal_emit (view, signals[BEGIN_FILE_CHANGES], 0);
+
+    apply_filter_to_directory (view, view->details->model, matching);
+
+    for (l = subdirectories; l != NULL; l = l->next) {
+        /* Unloaded if the folder was just removed */
+        if (g_list_find (view->details->subdirectory_list, l->data) != NULL) {
+            apply_filter_to_directory (view, l->data, matching);
         }
     }
 
     g_signal_emit (view, signals[END_FILE_CHANGES], 0);
 
-    nemo_file_list_free (all_files);
+    nemo_directory_list_free (subdirectories);
+}
+
+static void
+nemo_view_apply_filter (NemoView *view)
+{
+    apply_filter_to_files (view, FALSE);
+    apply_filter_to_files (view, TRUE);
 }
 
 static gboolean
@@ -11518,6 +11566,21 @@ nemo_view_get_uri (NemoView *view)
 	return nemo_directory_get_uri (view->details->model);
 }
 
+/* The local path if there is one, or else the URI */
+static char *
+quote_uri_for_command (const char *uri)
+{
+	char *path, *quoted, *escaped;
+
+	path = g_filename_from_uri (uri, NULL, NULL);
+	quoted = g_shell_quote (path != NULL ? path : uri);
+	escaped = escape_percents (quoted);
+	g_free (path);
+	g_free (quoted);
+
+	return escaped;
+}
+
 void
 nemo_view_move_copy_items (NemoView *view,
 			       const GList *item_uris,
@@ -11548,7 +11611,8 @@ nemo_view_move_copy_items (NemoView *view,
 		   nemo_is_file_roller_installed () &&
 		   target_file != NULL &&
 		   nemo_file_is_archive (target_file)) {
-		char *command, *quoted_uri, *unescaped, *tmp;
+		char *quoted;
+		GString *command;
 		const GList *l;
 		GdkScreen  *screen;
 
@@ -11556,24 +11620,16 @@ nemo_view_move_copy_items (NemoView *view,
 
 		nemo_file_unref (target_file);
 
-        unescaped = g_uri_unescape_string (target_uri, "");
-		quoted_uri = g_shell_quote (unescaped);
-
-		command = g_strconcat ("file-roller -a ", quoted_uri, NULL);
-
-        g_clear_pointer (&quoted_uri, g_free);
-        g_clear_pointer (&unescaped, g_free);
+		command = g_string_new ("file-roller -a ");
+		quoted = quote_uri_for_command (target_uri);
+		g_string_append (command, quoted);
+		g_free (quoted);
 
 		for (l = item_uris; l != NULL; l = l->next) {
-            unescaped = g_uri_unescape_string ((char *) l->data, "");
-            quoted_uri = g_shell_quote (unescaped);
-
-			tmp = g_strconcat (command, " ", quoted_uri, NULL);
-			g_free (command);
-			command = tmp;
-
-            g_clear_pointer (&quoted_uri, g_free);
-            g_clear_pointer (&unescaped, g_free);
+			quoted = quote_uri_for_command (l->data);
+			g_string_append_c (command, ' ');
+			g_string_append (command, quoted);
+			g_free (quoted);
 		}
 
 		screen = gtk_widget_get_screen (GTK_WIDGET (view));
@@ -11581,8 +11637,8 @@ nemo_view_move_copy_items (NemoView *view,
 			screen = gdk_screen_get_default ();
 		}
 
-		nemo_launch_application_from_command (screen, command, FALSE, NULL);
-		g_free (command);
+		nemo_launch_application_from_command (screen, command->str, FALSE, NULL);
+		g_string_free (command, TRUE);
 
 		return;
 	}

@@ -961,12 +961,15 @@ set_direct_save_uri (NemoTreeViewDragDest *dest,
 					     strlen (uri));
 
 			dest->details->direct_save_uri = uri;
+			g_free (filename);
 		} else {
 			DEBUG ("Invalid filename provided by XDS drag site");
 		}
 	} else {
 		DEBUG ("Could not retrieve XDS drop destination");
 	}
+
+	g_free (drop_uri);
 
 	return uri != NULL;
 }
@@ -999,6 +1002,8 @@ drag_drop_callback (GtkWidget *widget,
 		   was unset by drag_leave_callback */
 		dest->details->have_drag_data = TRUE;
 		if (!set_direct_save_uri (dest, context, x, y)) {
+			/* The next drag starts from scratch */
+			free_drag_data (dest);
 			return FALSE;
 		}
 		dest->details->have_drag_data = FALSE;

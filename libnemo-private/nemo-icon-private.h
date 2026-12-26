@@ -290,6 +290,14 @@ struct NemoIconContainerDetails {
 	GtkWidget *search_entry;
 	NemoCenteredPlacementGrid *dnd_grid;
 	GQueue* a11y_item_action_queue;
+
+	/* What the labels were measured with */
+	PangoFontDescription *label_font;
+	double label_resolution;
+
+	/* The last icon announced as added, and its index */
+	GList *a11y_added_link;
+	int a11y_added_index;
         int selected_iter;
 	guint search_entry_changed_id;
 	guint typeselect_flush_timeout;

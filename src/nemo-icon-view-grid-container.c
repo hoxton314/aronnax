@@ -921,7 +921,7 @@ static void
 nemo_icon_view_grid_container_align_icons (NemoIconContainer *container)
 {
     NemoCenteredPlacementGrid *grid;
-    GList *unplaced_icons, *old_list;
+    GList *unplaced_icons;
     GList *l;
     gint current_monitor;
 
@@ -933,15 +933,15 @@ nemo_icon_view_grid_container_align_icons (NemoIconContainer *container)
 
     current_monitor = nemo_desktop_utils_get_monitor_for_widget (GTK_WIDGET (container));
 
-    unplaced_icons = g_list_copy (container->details->icons);
-
-    unplaced_icons = g_list_sort_with_data (unplaced_icons,
+    unplaced_icons = g_list_sort_with_data (container->details->icons,
                                             order_icons_by_visual_position,
                                             grid);
 
     if (nemo_icon_container_is_layout_rtl (container)) {
         unplaced_icons = g_list_reverse (unplaced_icons);
     }
+
+    container->details->icons = unplaced_icons;
 
     for (l = unplaced_icons; l != NULL; l = l->next) {
         NemoIcon *icon;
@@ -975,11 +975,6 @@ nemo_icon_view_grid_container_align_icons (NemoIconContainer *container)
     }
 
     nemo_centered_placement_grid_free (grid);
-
-    old_list = container->details->icons;
-    container->details->icons = unplaced_icons;
-
-    g_list_free (old_list);
 
     if (nemo_icon_container_is_layout_rtl (container)) {
         nemo_icon_container_set_rtl_positions (container);
