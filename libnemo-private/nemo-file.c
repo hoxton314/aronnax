@@ -8170,7 +8170,11 @@ nemo_file_updated_deep_count_in_progress (NemoFile *file) {
 	/* Tell link files pointing to this object about the change. */
 	link_files = get_link_files (file);
 	for (node = link_files; node != NULL; node = node->next) {
-		nemo_file_updated_deep_count_in_progress (NEMO_FILE (node->data));
+		/* A link that was dangling when we read it isn't known to
+		 * point to a directory yet. */
+		if (nemo_file_is_directory (NEMO_FILE (node->data))) {
+			nemo_file_updated_deep_count_in_progress (NEMO_FILE (node->data));
+		}
 	}
 	nemo_file_list_free (link_files);
 }
