@@ -3,6 +3,10 @@
  * nemo-file-operations.c is included rather than linked, so that its dialogs
  * can be answered here instead of being shown. */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include <config.h>
 #include <gio/gio.h>
 #include <glib/gstdio.h>
@@ -14,8 +18,12 @@ static gboolean test_send_to_mainloop (GIOSchedulerJob *job,
                                        gpointer         user_data,
                                        GDestroyNotify   notify);
 
+static int test_syncfs (int fd);
+
 #define g_io_scheduler_job_send_to_mainloop test_send_to_mainloop
+#define syncfs test_syncfs
 #include "../libnemo-private/nemo-file-operations.c"
+#undef syncfs
 #undef g_io_scheduler_job_send_to_mainloop
 
 #include <libnemo-private/nemo-progress-info-manager.h>
@@ -65,6 +73,25 @@ test_send_to_mainloop (GIOSchedulerJob *job,
     }
 
     return g_io_scheduler_job_send_to_mainloop (job, func, user_data, notify);
+}
+
+/* What the disk does, and what the source folder had at that time */
+static int sync_errno;
+static int n_syncs;
+static int n_unsynced;
+
+static int
+test_syncfs (int fd)
+{
+    g_autofree char *dir = g_build_filename (scratch, "src", NULL);
+    g_autoptr (GDir) unsynced = g_dir_open (dir, 0, NULL);
+
+    n_syncs++;
+    while (g_dir_read_name (unsynced) != NULL) {
+        n_unsynced++;
+    }
+    errno = sync_errno;
+    return sync_errno == 0 ? syncfs (fd) : -1;
 }
 
 static gboolean
@@ -169,13 +196,14 @@ assert_contents (const char *path, const char *expected)
 static void
 start (const char *setup)
 {
-    g_free (sh ("rm -rf ./* .Trash* && mkdir src dst"));
+    g_free (sh ("chmod -R u+rwx . && rm -rf ./* .Trash* && mkdir src dst"));
     g_free (sh (setup));
     conflict_answer = CONFLICT_RESPONSE_REPLACE;
     conflict_name = NULL;
     replace_after_rename = FALSE;
     error_answer = SKIP;
     n_conflicts = n_errors = 0;
+    sync_errno = n_syncs = n_unsynced = 0;
     nemo_file_undo_manager_set_action (NULL);
 }
 
@@ -482,6 +510,48 @@ test_undo_move_across_filesystems (void)
 }
 
 static void
+test_move_syncs_before_removing (void)
+{
+    g_autofree char *other = other_filesystem ();
+    g_autofree char *cleanup = NULL;
+
+    if (other == NULL) {
+        g_test_skip ("No second filesystem");
+        return;
+    }
+
+    start ("for i in 1 2 3 4 5; do echo $i > src/$i; done");
+    nemo_file_operations_move (files ("src/1", "src/2", "src/3", "src/4", "src/5", NULL), NULL,
+                               g_file_new_for_path (other), NULL, NULL, NULL);
+    run_operations ();
+    /* All were still there for the only sync */
+    g_assert_cmpint (n_syncs, ==, 1);
+    g_assert_cmpint (n_unsynced, ==, 5);
+    assert_tree ("src", "");
+    assert_tree (other, "1 2 3 4 5");
+
+    /* A copy that didn't make it to the disk isn't worth anything */
+    start ("mkdir src/foo; echo 1 > src/foo/1; echo 6 > src/6");
+    nemo_file_undo_manager_set_action (NULL);
+    sync_errno = EIO;
+    nemo_file_operations_move (files ("src/foo", "src/6", NULL), NULL, g_file_new_for_path (other), NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (n_errors, ==, 1);
+    assert_tree ("src", "6 foo foo/1");
+    g_assert_cmpint (nemo_file_undo_manager_get_state (), ==, NEMO_FILE_UNDO_MANAGER_STATE_NONE);
+
+    /* Sources that can't be removed */
+    start ("mkdir -p src/ro/sub; echo 1 > src/ro/sub/r; echo 2 > src/ro/s; chmod 555 src/ro/sub");
+    nemo_file_operations_move (files ("src/ro", NULL), NULL, g_file_new_for_path (other), NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (n_errors, ==, 1);
+    assert_tree ("src", "ro ro/sub ro/sub/r");
+
+    cleanup = g_strdup_printf ("chmod -R u+rwx '%s'; rm -rf '%s'", other, other);
+    g_free (sh (cleanup));
+}
+
+static void
 test_undo_after_skip (void)
 {
     g_autoptr (GFile) dir = file ("dst");
@@ -600,6 +670,7 @@ main (int argc, char *argv[])
     g_test_add_func ("/file-operations/undo-redo-link", test_undo_redo_link);
     g_test_add_func ("/file-operations/undo-redo-move", test_undo_redo_move);
     g_test_add_func ("/file-operations/undo-move-across-filesystems", test_undo_move_across_filesystems);
+    g_test_add_func ("/file-operations/move-syncs-before-removing", test_move_syncs_before_removing);
     g_test_add_func ("/file-operations/undo-after-skip", test_undo_after_skip);
     g_test_add_func ("/file-operations/undo-permissions", test_undo_permissions);
     g_test_add_func ("/file-operations/trash-keeps-similar-favorites", test_trash_keeps_similar_favorites);

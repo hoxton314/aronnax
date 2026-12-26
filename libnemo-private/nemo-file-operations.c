@@ -26,6 +26,11 @@
             Pavel Cisler <pavel@eazel.com>
  */
 
+/* For syncfs() */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include <config.h>
 #include <string.h>
 #include <stdio.h>
@@ -131,6 +136,12 @@ typedef struct {
 	 * we are inside a folder that was already recorded as a whole */
 	GFile *undo_source;
 	gboolean undo_recorded;
+	/* Sources of a move that were copied, last one first. They are removed
+	 * once their copies are on the disk with this file descriptor. */
+	GList *copied_sources;
+	goffset copied_bytes;
+	int sync_fd;
+	dev_t sync_dev;
 } CopyMoveJob;
 
 typedef struct {
@@ -3814,6 +3825,8 @@ add_undo_pair (CopyMoveJob *job, GFile *src, GFile *dest)
 	}
 }
 
+static gboolean native_file_exists (GFile *file, GStatBuf *statbuf);
+
 static CreateDestDirResult
 create_dest_dir (CommonJob *job,
 		 GFile *src,
@@ -3900,6 +3913,282 @@ create_dest_dir (CommonJob *job,
 	return CREATE_DEST_DIR_SUCCESS;
 }
 
+static void
+report_file_moved (GFile *src, GFile *dest)
+{
+	gchar *src_uri = g_file_get_uri (src);
+	gchar *dest_uri = g_file_get_uri (dest);
+
+	if (!eel_uri_is_favorite (src_uri)) {
+		xapp_favorites_rename (xapp_favorites_get_default (), src_uri, dest_uri);
+	}
+
+	g_free (src_uri);
+	g_free (dest_uri);
+	nemo_file_changes_queue_file_moved (src, dest);
+}
+
+/* Removes a source folder after its contents were moved. If the folder was
+ * merged into another one, this is all that undo needs to know about it. */
+static gboolean
+remove_moved_dir (CopyMoveJob *copy_job,
+		  GFile *src,
+		  gboolean merged,
+		  gboolean show_all)
+{
+	CommonJob *job;
+	GError *error;
+	char *primary, *secondary, *details;
+	guint32 mode;
+	int response;
+
+	job = &copy_job->common;
+	merged = merged && job->undo_info != NULL;
+	mode = merged ? get_unix_mode (src) : 0;
+
+	error = NULL;
+	if (file_delete_wrapper (src, NULL, &error)) {
+		if (merged) {
+			nemo_file_undo_info_ext_add_merged_dir (NEMO_FILE_UNDO_INFO_EXT (job->undo_info),
+								src, mode);
+		}
+		return TRUE;
+	}
+
+	if (!job->skip_all_error && !job_aborted (job)) {
+		primary = f (_("Error while moving \"%B\"."), src);
+		secondary = f (_("Could not remove the source folder."));
+		details = error->message;
+
+		response = run_warning (job,
+					primary,
+					secondary,
+					details,
+					show_all,
+					GTK_STOCK_CANCEL, SKIP_ALL, SKIP,
+					NULL);
+
+		if (response == 0 || response == GTK_RESPONSE_DELETE_EVENT) {
+			abort_job (job);
+		} else if (response == 1) { /* skip all */
+			job->skip_all_error = TRUE;
+		}
+	}
+	g_error_free (error);
+
+	return FALSE;
+}
+
+/* A move to another filesystem copies the files and removes the sources. That
+ * is only safe once the copies have reached the disk, but waiting for that
+ * after each file takes very long with many small ones. So the sources are
+ * collected, and removed together after syncing the filesystem once. */
+#define COPIED_BYTES_MAX (256 * 1024 * 1024)
+
+/* Seconds to wait for the disk after the job was cancelled, usually enough to
+ * not leave a few files in both places */
+#define CANCELLED_SYNC_TIMEOUT 5
+
+typedef struct {
+	GFile *src;
+	GFile *dest; /* NULL for a folder, which follows its contents */
+	gboolean merged;
+} CopiedSource;
+
+typedef struct {
+	gint ref_count;
+	int fd;
+	int result;
+	gboolean done;
+	GMutex mutex;
+	GCond cond;
+} SyncRequest;
+
+static void
+sync_request_unref (SyncRequest *request)
+{
+	if (g_atomic_int_dec_and_test (&request->ref_count)) {
+		close (request->fd);
+		g_mutex_clear (&request->mutex);
+		g_cond_clear (&request->cond);
+		g_free (request);
+	}
+}
+
+static gpointer
+sync_request_thread (gpointer data)
+{
+	SyncRequest *request = data;
+	int result;
+
+	result = syncfs (request->fd) == 0 ? 0 : errno;
+
+	g_mutex_lock (&request->mutex);
+	request->result = result;
+	request->done = TRUE;
+	g_cond_signal (&request->cond);
+	g_mutex_unlock (&request->mutex);
+	sync_request_unref (request);
+
+	return NULL;
+}
+
+/* Returns 0 or an errno. A sync can't be interrupted, so if the job is
+ * cancelled and it takes too long, it is left alone to finish. */
+static int
+sync_filesystem (int fd, GCancellable *cancellable)
+{
+	SyncRequest *request;
+	gint64 deadline;
+	int result;
+
+	request = g_new0 (SyncRequest, 1);
+	request->ref_count = 2;
+	request->fd = fcntl (fd, F_DUPFD_CLOEXEC, 0);
+	g_mutex_init (&request->mutex);
+	g_cond_init (&request->cond);
+	g_thread_unref (g_thread_new ("nemo-sync", sync_request_thread, request));
+
+	deadline = 0;
+	result = 0;
+	g_mutex_lock (&request->mutex);
+	while (!request->done && result == 0) {
+		g_cond_wait_until (&request->cond, &request->mutex,
+				   g_get_monotonic_time () + G_USEC_PER_SEC / 10);
+		if (deadline == 0 && g_cancellable_is_cancelled (cancellable)) {
+			deadline = g_get_monotonic_time () + CANCELLED_SYNC_TIMEOUT * G_USEC_PER_SEC;
+		} else if (deadline != 0 && g_get_monotonic_time () > deadline) {
+			result = ETIMEDOUT;
+		}
+	}
+	if (request->done) {
+		result = request->result;
+	}
+	g_mutex_unlock (&request->mutex);
+	sync_request_unref (request);
+
+	return result;
+}
+
+static void
+remove_copied_sources (CopyMoveJob *copy_job)
+{
+	CommonJob *job;
+	CopiedSource *copied;
+	GHashTable *kept_dirs;
+	GCancellable *cancellable;
+	GError *error;
+	GList *l;
+	int result;
+
+	if (copy_job->copied_sources == NULL) {
+		return;
+	}
+
+	job = &copy_job->common;
+	copy_job->copied_sources = g_list_reverse (copy_job->copied_sources);
+	kept_dirs = g_hash_table_new_full (g_file_hash, (GEqualFunc)g_file_equal, g_object_unref, NULL);
+
+	result = copy_job->sync_fd >= 0 ? sync_filesystem (copy_job->sync_fd, job->cancellable) : 0;
+	if (result != 0 && result != ETIMEDOUT && copy_job->writeback_error == NULL) {
+		/* Reported by finish_writeback_pacer() */
+		g_set_error_literal (&copy_job->writeback_error, G_IO_ERROR,
+				     g_io_error_from_errno (result), g_strerror (result));
+	}
+	if (copy_job->writeback_error != NULL) {
+		result = EIO;
+		abort_job (job);
+	}
+
+	for (l = copy_job->copied_sources; l != NULL; l = l->next) {
+		copied = l->data;
+		error = NULL;
+		/* What was copied should be moved even if the job was cancelled since */
+		cancellable = job_aborted (job) ? NULL : job->cancellable;
+
+		if (result != 0) {
+			if (copied->dest != NULL) {
+				nemo_file_changes_queue_file_added (copied->dest);
+			}
+		} else if (copied->dest == NULL) {
+			if (!g_hash_table_contains (kept_dirs, copied->src) &&
+			    remove_moved_dir (copy_job, copied->src, copied->merged, l->next != NULL)) {
+				continue;
+			}
+			g_hash_table_add (kept_dirs, g_file_get_parent (copied->src));
+		} else if (file_delete_wrapper (copied->src, cancellable, &error)) {
+			report_file_moved (copied->src, copied->dest);
+		} else {
+			nemo_file_changes_queue_file_added (copied->dest);
+			g_hash_table_add (kept_dirs, g_file_get_parent (copied->src));
+
+			if (!job->skip_all_error && !job_aborted (job)) {
+				int response = run_warning (job,
+							    f (_("Error while moving \"%B\"."), copied->src),
+							    f (_("There was an error deleting %B."), copied->src),
+							    error->message,
+							    l->next != NULL,
+							    GTK_STOCK_CANCEL, SKIP_ALL, SKIP,
+							    NULL);
+
+				if (response == 0 || response == GTK_RESPONSE_DELETE_EVENT) {
+					abort_job (job);
+				} else if (response == 1) { /* skip all */
+					job->skip_all_error = TRUE;
+				}
+			}
+			g_error_free (error);
+		}
+	}
+
+	for (l = copy_job->copied_sources; l != NULL; l = l->next) {
+		copied = l->data;
+		g_object_unref (copied->src);
+		g_clear_object (&copied->dest);
+		g_free (copied);
+	}
+	g_clear_pointer (&copy_job->copied_sources, g_list_free);
+	g_hash_table_unref (kept_dirs);
+	copy_job->copied_bytes = 0;
+	if (copy_job->sync_fd >= 0) {
+		close (copy_job->sync_fd);
+		copy_job->sync_fd = -1;
+	}
+}
+
+static void
+add_copied_source (CopyMoveJob *copy_job,
+		   GFile *src,
+		   GFile *dest,
+		   gboolean merged,
+		   goffset bytes)
+{
+	CopiedSource *copied;
+	GFile *dest_dir;
+	GStatBuf dest_stat;
+	char *path;
+
+	if (dest != NULL && native_file_exists (dest, &dest_stat) &&
+	    (copy_job->copied_sources == NULL || dest_stat.st_dev != copy_job->sync_dev)) {
+		/* The destination can have other filesystems mounted in it */
+		remove_copied_sources (copy_job);
+
+		dest_dir = g_file_get_parent (dest);
+		path = g_file_get_path (dest_dir);
+		copy_job->sync_fd = g_open (path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+		copy_job->sync_dev = dest_stat.st_dev;
+		g_free (path);
+		g_object_unref (dest_dir);
+	}
+
+	copied = g_new0 (CopiedSource, 1);
+	copied->src = g_object_ref (src);
+	copied->dest = dest != NULL ? g_object_ref (dest) : NULL;
+	copied->merged = merged;
+	copy_job->copied_sources = g_list_prepend (copy_job->copied_sources, copied);
+	copy_job->copied_bytes += bytes;
+}
+
 /* a return value of FALSE means retry, i.e.
  * the destination has changed and the source
  * is expected to re-try the preceeding
@@ -3931,7 +4220,6 @@ copy_move_directory (CopyMoveJob *copy_job,
 	CommonJob *job;
 	GFileCopyFlags flags;
 	gboolean undo_recorded;
-	guint32 src_mode;
 
 	job = (CommonJob *)copy_job;
 	undo_recorded = copy_job->undo_recorded;
@@ -4093,41 +4381,12 @@ copy_move_directory (CopyMoveJob *copy_job,
 	if (!job_aborted (job) && copy_job->is_move &&
 	    /* Don't delete source if there was a skipped file */
 	    !local_skipped_file) {
-		src_mode = create_dest || job->undo_info == NULL ? 0 : get_unix_mode (src);
-		if (file_delete_wrapper (src, job->cancellable, &error)) {
-			if (!create_dest && job->undo_info != NULL) {
-				nemo_file_undo_info_ext_add_merged_dir (NEMO_FILE_UNDO_INFO_EXT (job->undo_info),
-									src, src_mode);
-			}
-		} else {
-			if (job->skip_all_error) {
-				goto skip;
-			}
-			primary = f (_("Error while moving \"%B\"."), src);
-			secondary = f (_("Could not remove the source folder."));
-			details = error->message;
-
-			response = run_warning (job,
-						primary,
-						secondary,
-						details,
-						(source_info->num_files - transfer_info->num_files) > 1,
-						GTK_STOCK_CANCEL, SKIP_ALL, SKIP,
-						NULL);
-
-			if (response == 0 || response == GTK_RESPONSE_DELETE_EVENT) {
-				abort_job (job);
-			} else if (response == 1) { /* skip all */
-				job->skip_all_error = TRUE;
-				local_skipped_file = TRUE;
-			} else if (response == 2) { /* skip */
-				local_skipped_file = TRUE;
-			} else {
-				g_assert_not_reached ();
-			}
-
-		skip:
-			g_error_free (error);
+		if (copy_job->copied_sources != NULL) {
+			/* Its contents are still waiting to be removed */
+			add_copied_source (copy_job, src, NULL, !create_dest, 0);
+		} else if (!remove_moved_dir (copy_job, src, !create_dest,
+					      (source_info->num_files - transfer_info->num_files) > 1)) {
+			local_skipped_file = TRUE;
 		}
 	}
 
@@ -4531,7 +4790,8 @@ copy_file (CommonJob *job,
 	return res;
 }
 
-/* Like g_file_move(), but copies with copy_file() if needed */
+/* Like g_file_move(), but copies with copy_file() if needed. The source is then
+ * removed later, by remove_copied_sources(). */
 static gboolean
 move_file (CommonJob *job,
 	   GFile *src,
@@ -4539,6 +4799,7 @@ move_file (CommonJob *job,
 	   GFile *dest,
 	   GFileCopyFlags flags,
 	   ProgressData *pdata,
+	   gboolean *delayed,
 	   GError **error)
 {
 	GError *local_error;
@@ -4555,8 +4816,17 @@ move_file (CommonJob *job,
 	}
 	g_error_free (local_error);
 
-	return copy_file (job, src, src_info, dest, flags | G_FILE_COPY_ALL_METADATA, pdata, error) &&
-		g_file_delete (src, job->cancellable, error);
+	if (!copy_file (job, src, src_info, dest, flags | G_FILE_COPY_ALL_METADATA, pdata, error)) {
+		return FALSE;
+	}
+
+	if (g_file_is_native (dest)) {
+		add_copied_source (pdata->job, src, dest, FALSE, pdata->last_size);
+		*delayed = TRUE;
+		return TRUE;
+	}
+
+	return g_file_delete (src, job->cancellable, error);
 }
 
 static gboolean
@@ -4782,6 +5052,7 @@ copy_move_file (CopyMoveJob *copy_job,
 	gboolean res;
 	int unique_name_nr;
 	gboolean handled_invalid_filename;
+	gboolean delayed;
     gboolean target_is_desktop, source_is_desktop;
 
 	job = (CommonJob *)copy_job;
@@ -4915,11 +5186,12 @@ copy_move_file (CopyMoveJob *copy_job,
 	pdata.last_size = 0;
 	pdata.source_info = source_info;
 	pdata.transfer_info = transfer_info;
+	delayed = FALSE;
 
 	if (overwrite && is_merge_into_link (src, dest, &error)) {
 		res = FALSE;
 	} else if (copy_job->is_move) {
-		res = move_file (job, src, NULL, dest, flags, &pdata, &error);
+		res = move_file (job, src, NULL, dest, flags, &pdata, &delayed, &error);
 	} else {
 		res = copy_file (job, src, NULL, dest, flags, &pdata, &error);
 	}
@@ -4938,17 +5210,13 @@ copy_move_file (CopyMoveJob *copy_job,
             g_hash_table_replace (debuting_files, g_object_ref (dest), GINT_TO_POINTER (TRUE));
         }
 
-		if (copy_job->is_move) {
-            gchar *src_uri = g_file_get_uri (src);
-            gchar *dest_uri = g_file_get_uri (dest);
-
-            if (!eel_uri_is_favorite (src_uri)) {
-                xapp_favorites_rename (xapp_favorites_get_default (), src_uri, dest_uri);
-            }
-
-            g_free (src_uri);
-            g_free (dest_uri);
-			nemo_file_changes_queue_file_moved (src, dest);
+		if (delayed) {
+			/* It is reported as moved when the source is gone */
+			if (copy_job->copied_bytes >= COPIED_BYTES_MAX) {
+				remove_copied_sources (copy_job);
+			}
+		} else if (copy_job->is_move) {
+			report_file_moved (src, dest);
 		} else {
 			nemo_file_changes_queue_file_added (dest);
 		}
@@ -5281,12 +5549,11 @@ static void
 finish_writeback_pacer (CopyMoveJob *job,
                         GFile       *dest)
 {
-    if (job->writeback_pacer == NULL) {
-        return;
+    if (job->writeback_pacer != NULL) {
+        nemo_writeback_pacer_finish (job->writeback_pacer,
+                                     job->writeback_error == NULL ? &job->writeback_error : NULL);
+        job->writeback_pacer = NULL;
     }
-
-    nemo_writeback_pacer_finish (job->writeback_pacer, &job->writeback_error);
-    job->writeback_pacer = NULL;
 
     if (job->writeback_error != NULL) {
         gchar *primary, *secondary;
@@ -5679,17 +5946,7 @@ move_file_prepare (CopyMoveJob *move_job,
 			g_hash_table_replace (debuting_files, g_object_ref (dest), GINT_TO_POINTER (TRUE));
 		}
 
-        gchar *src_uri = g_file_get_uri (src);
-        gchar *dest_uri = g_file_get_uri (dest);
-
-        if (!eel_uri_is_favorite (src_uri)) {
-            xapp_favorites_rename (xapp_favorites_get_default (), src_uri, dest_uri);
-        }
-
-        g_free (src_uri);
-        g_free (dest_uri);
-
-		nemo_file_changes_queue_file_moved (src, dest);
+		report_file_moved (src, dest);
 
         if (target_is_desktop && position) {
             nemo_file_changes_queue_schedule_position_set (dest, *position, job->monitor_num);
@@ -5984,6 +6241,8 @@ common = &job->common;
 		g_object_unref (dest_dir);
 		i++;
 	}
+
+	remove_copied_sources (job);
 }
 
 
@@ -6174,6 +6433,7 @@ nemo_file_operations_move (GList *files,
 
 	job = op_job_new (CopyMoveJob, parent_window);
 	job->is_move = TRUE;
+	job->sync_fd = -1;
     job->desktop_location = nemo_get_desktop_location ();
 	job->done_callback = done_callback;
 	job->done_callback_data = done_callback_data;
@@ -6241,6 +6501,7 @@ nemo_file_operations_move_to_targets (GList *files,
 
 	job = op_job_new (CopyMoveJob, parent_window);
 	job->is_move = TRUE;
+	job->sync_fd = -1;
 	job->desktop_location = nemo_get_desktop_location ();
 	job->done_callback = done_callback;
 	job->done_callback_data = done_callback_data;
