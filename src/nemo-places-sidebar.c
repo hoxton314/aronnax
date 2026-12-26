@@ -2704,14 +2704,6 @@ update_menu_states (NemoPlacesSidebar *sidebar)
     g_clear_object (&mount);
 }
 
-/* Callback used when the selection in the shortcuts tree changes */
-static void
-bookmarks_selection_changed_cb (GtkTreeSelection      *selection,
-				NemoPlacesSidebar *sidebar)
-{
-    update_menu_states (sidebar);
-}
-
 static void
 volume_mounted_cb (GVolume *volume,
 		   gboolean success,
@@ -4001,6 +3993,9 @@ bookmarks_button_press_event_cb (GtkWidget             *widget,
 				    -1);
 
 		if (row_type != PLACES_HEADING) {
+			/* The menu is for the selected row, which the tree view
+			 * only selects after this */
+			gtk_tree_selection_select_path (gtk_tree_view_get_selection (tree_view), path);
 			bookmarks_popup_menu (sidebar, event);
 		}
 	} else if (event->button == GDK_BUTTON_MIDDLE) {
@@ -4036,11 +4031,12 @@ clear_eject_hover (GtkTreeModel *model,
                     gpointer      data)
 {
     ClearHoverData *hdata = data;
-    gint size;
+    gint size, old_size;
     gboolean can_eject = FALSE;
 
     gtk_tree_model_get (model, iter,
                         PLACES_SIDEBAR_COLUMN_EJECT, &can_eject,
+                        PLACES_SIDEBAR_COLUMN_EJECT_ICON_SIZE, &old_size,
                         -1);
 
     if (can_eject && hdata->hovered_path != NULL && gtk_tree_path_compare (path, hdata->hovered_path) == 0) {
@@ -4050,9 +4046,12 @@ clear_eject_hover (GtkTreeModel *model,
         size = EJECT_ICON_SIZE_NOT_HOVERED;
     }
 
-    gtk_tree_store_set (hdata->sidebar->store, iter,
-                        PLACES_SIDEBAR_COLUMN_EJECT_ICON_SIZE, size,
-                        -1);
+    /* Setting it redraws the row even if it's the same */
+    if (size != old_size) {
+        gtk_tree_store_set (hdata->sidebar->store, iter,
+                            PLACES_SIDEBAR_COLUMN_EJECT_ICON_SIZE, size,
+                            -1);
+    }
 
     return FALSE;
 }
@@ -4741,8 +4740,6 @@ nemo_places_sidebar_init (NemoPlacesSidebar *sidebar)
 	g_signal_connect (tree_view, "drag-drop",
 			  G_CALLBACK (drag_drop_callback), sidebar);
 
-	g_signal_connect (selection, "changed",
-			  G_CALLBACK (bookmarks_selection_changed_cb), sidebar);
 	g_signal_connect (tree_view, "popup-menu",
 			  G_CALLBACK (bookmarks_popup_menu_cb), sidebar);
 	g_signal_connect (tree_view, "button-press-event",
