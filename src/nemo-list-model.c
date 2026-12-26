@@ -51,6 +51,10 @@ static GQuark attribute_name_q,
 	attribute_date_modified_q,
     attribute_search_result_count_q;
 
+/* Moving a row means telling the tree view the new order of all of them. Past
+ * this many in one batch of changes, sort once at the end instead. */
+#define MAX_MOVED_ROWS 100
+
 /* msec delay after Loading... dummy row turns into (empty) */
 #define LOADING_TO_EMPTY_DELAY 100
 
@@ -89,6 +93,9 @@ struct NemoListModelDetails {
     gboolean expansion_enabled;
 
     gboolean filter_active;
+
+    gboolean in_changes;
+    guint n_moved_rows;
 };
 
 typedef struct {
@@ -1214,13 +1221,16 @@ nemo_list_model_file_changed (NemoListModel *model, NemoFile *file,
 
 	pos_before = g_sequence_iter_get_position (ptr);
 
-        if (!model->details->temp_unsorted)
+        if (!model->details->temp_unsorted && model->details->n_moved_rows <= MAX_MOVED_ROWS)
                 g_sequence_sort_changed (ptr, nemo_list_model_file_entry_compare_func, model);
 
 	pos_after = g_sequence_iter_get_position (ptr);
 
 	if (pos_before != pos_after) {
 		/* The file moved, we need to send rows_reordered */
+		if (model->details->in_changes) {
+			model->details->n_moved_rows++;
+		}
 
 		parent_file_entry = ((FileEntry *)g_sequence_get (ptr))->parent;
 
@@ -1268,6 +1278,24 @@ nemo_list_model_file_changed (NemoListModel *model, NemoFile *file,
     }
 
     gtk_tree_path_free (path);
+}
+
+void
+nemo_list_model_begin_changes (NemoListModel *model)
+{
+	model->details->in_changes = TRUE;
+	model->details->n_moved_rows = 0;
+}
+
+void
+nemo_list_model_end_changes (NemoListModel *model)
+{
+	if (model->details->n_moved_rows > MAX_MOVED_ROWS && !model->details->temp_unsorted) {
+		nemo_list_model_sort (model);
+	}
+
+	model->details->in_changes = FALSE;
+	model->details->n_moved_rows = 0;
 }
 
 gboolean

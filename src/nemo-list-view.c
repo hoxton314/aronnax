@@ -3889,6 +3889,8 @@ nemo_list_view_begin_file_changes (NemoView *view)
 	list_view = NEMO_LIST_VIEW (view);
 	vadjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (list_view->details->tree_view));
 
+	nemo_list_model_begin_changes (list_view->details->model);
+
 	list_view->details->stay_at_top =
 		nemo_view_get_loading (view) &&
 		gtk_adjustment_get_value (vadjustment) <= gtk_adjustment_get_lower (vadjustment);
@@ -3900,6 +3902,8 @@ nemo_list_view_end_file_changes (NemoView *view)
 	NemoListView *list_view;
 
 	list_view = NEMO_LIST_VIEW (view);
+
+	nemo_list_model_end_changes (list_view->details->model);
 
 	/* The tree view keeps showing the same rows when others are added
 	 * above them. While loading that would scroll down a view nobody has
