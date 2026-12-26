@@ -11167,6 +11167,7 @@ nemo_view_clear_filter (NemoView *view)
     nemo_view_apply_filter (view);
 
     NEMO_VIEW_CLASS (G_OBJECT_GET_CLASS (view))->update_filter_text (view, NULL);
+    schedule_update_status (view);
 }
 
 void
