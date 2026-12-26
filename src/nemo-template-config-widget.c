@@ -9,6 +9,7 @@
 #include "nemo-view.h"
 #include "nemo-file.h"
 #include "nemo-global-preferences.h"
+#include <libnemo-private/nemo-file-operations.h>
 #include <libnemo-private/nemo-file-utilities.h>
 
 #include <glib.h>
@@ -257,7 +258,7 @@ refresh_widget (NemoTemplateConfigWidget *widget)
             gtk_box_pack_start (GTK_BOX (box), w, FALSE, FALSE, 0);
 
             w = gtk_label_new (info->content_desc);
-            markup = g_strdup_printf ("<b>%s</b>", info->name);
+            markup = g_markup_printf_escaped ("<b>%s</b>", info->name);
             gtk_label_set_markup (GTK_LABEL (w), markup);
             g_free (markup);
             gtk_label_set_xalign (GTK_LABEL (w), 0.0);
@@ -300,7 +301,11 @@ on_remove_row_clicked (GtkWidget *button, gpointer user_data)
 
     TemplateInfo *info = g_object_get_data (G_OBJECT (row), "template-info");
     GFile *file = g_file_new_for_path (info->path);
-    g_file_delete_async (file, G_PRIORITY_DEFAULT, NULL, NULL, NULL);
+    GList files = { file, NULL, NULL };
+
+    nemo_file_operations_trash_or_delete (&files,
+                                          GTK_WINDOW (gtk_widget_get_toplevel (GTK_WIDGET (widget))),
+                                          NULL, NULL);
     g_object_unref (file);
 }
 
@@ -321,6 +326,8 @@ start_renaming_selected_row (NemoTemplateConfigWidget *widget, GtkWidget *row)
 {
     TemplateInfo *info = g_object_get_data (G_OBJECT (row), "template-info");
 
+    /* The row and its info go away if a template changes while the dialog is open. */
+    g_autofree gchar *path = g_strdup (info->path);
     gint response = 0;
     GtkWidget *rename_dialog;
     rename_dialog = gtk_dialog_new_with_buttons ("Rename template",
@@ -343,8 +350,8 @@ start_renaming_selected_row (NemoTemplateConfigWidget *widget, GtkWidget *row)
     gtk_widget_show_all (rename_dialog);
     response = gtk_dialog_run (GTK_DIALOG (rename_dialog));
     if (response == GTK_RESPONSE_ACCEPT) {
-        GFile *file = g_file_new_for_path (info->path);
-        gchar **basename_tuple = get_filename_tuple (info->path);
+        GFile *file = g_file_new_for_path (path);
+        gchar **basename_tuple = get_filename_tuple (path);
         gchar *new_name = NULL;
 
         if (g_strv_length (basename_tuple) > 1) {
@@ -368,7 +375,7 @@ import_template (NemoTemplateConfigWidget *widget,
                  const gchar              *filename)
 {
     GFile *source, *dest;
-    gchar *basename, *template_dir, *dest_path;
+    gchar *template_dir;
 
     if (!g_path_is_absolute (filename) && !g_uri_is_valid (filename, G_URI_FLAGS_NONE, NULL)) {
         g_warning ("Invalid file path or uri: %s", filename);
@@ -387,17 +394,19 @@ import_template (NemoTemplateConfigWidget *widget,
         return;
     }
 
-    basename = g_file_get_basename (source);
     nemo_ensure_valid_templates_directory ();
     template_dir = nemo_get_templates_directory ();
-    dest_path = g_build_filename (template_dir, basename, NULL);
-    dest = g_file_new_for_path (dest_path);
+    dest = g_file_new_for_path (template_dir);
 
-    g_file_copy_async (source, dest, G_FILE_COPY_OVERWRITE, G_PRIORITY_DEFAULT, NULL, NULL, NULL, NULL, NULL);
+    if (!g_file_has_parent (source, dest)) {
+        GList files = { source, NULL, NULL };
 
-    g_free (basename);
+        nemo_file_operations_copy (&files, NULL, dest,
+                                   GTK_WINDOW (gtk_widget_get_toplevel (GTK_WIDGET (widget))),
+                                   NULL, NULL);
+    }
+
     g_free (template_dir);
-    g_free (dest_path);
     g_object_unref (source);
     g_object_unref (dest);
 
