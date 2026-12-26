@@ -1252,11 +1252,16 @@ button_press_callback (GtkWidget *widget, GdkEventButton *event, gpointer callba
 					GList *l;
 
 					call_parent = FALSE;
+
+					/* Reselecting the rows is one change, not one per row */
+					g_signal_handlers_block_by_func (selection, list_selection_changed_callback, view);
+
 					if ((event->state & GDK_SHIFT_MASK) != 0) {
 						GtkTreePath *cursor;
 						gtk_tree_view_get_cursor (tree_view, &cursor, NULL);
 						if (cursor != NULL) {
 							gtk_tree_selection_select_range (selection, cursor, path);
+							gtk_tree_path_free (cursor);
 						} else {
 							gtk_tree_selection_select_path (selection, path);
 						}
@@ -1277,6 +1282,9 @@ button_press_callback (GtkWidget *widget, GdkEventButton *event, gpointer callba
 						gtk_tree_path_free (p);
 					}
 					g_list_free (selected_rows);
+
+					g_signal_handlers_unblock_by_func (selection, list_selection_changed_callback, view);
+					nemo_view_notify_selection_changed (NEMO_VIEW (view));
 				} else {
 					view->details->ignore_button_release = on_expander;
 				}
