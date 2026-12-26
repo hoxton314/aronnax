@@ -224,6 +224,26 @@ test_replace_folder_keeps_link_target (void)
 }
 
 static void
+test_rename_to_path (void)
+{
+    const char *names[] = { "/abs", "sub/name", "..", "" };
+    guint i;
+
+    for (i = 0; i < 2 * G_N_ELEMENTS (names); i++) {
+        start ("echo new > src/f; mkdir dst/sub; echo old > dst/f");
+        conflict_answer = CONFLICT_RESPONSE_RENAME;
+        conflict_name = names[i / 2];
+        (i % 2 == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/f", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        run_operations ();
+        /* Asked again, and skipped */
+        g_assert_cmpint (n_conflicts, ==, 2);
+        g_assert_cmpint (n_errors, ==, 0);
+        assert_tree ("dst", "f sub");
+        assert_tree ("src", "f");
+    }
+}
+
+static void
 test_replace_parent_of_source (void)
 {
     start ("mkdir -p dst/A; echo f > dst/A/f; echo old > dst/f");
@@ -700,6 +720,7 @@ main (int argc, char *argv[])
     progress_manager = G_OBJECT (nemo_progress_info_manager_new ());
 
     g_test_add_func ("/file-operations/replace-folder-keeps-link-target", test_replace_folder_keeps_link_target);
+    g_test_add_func ("/file-operations/rename-to-path", test_rename_to_path);
     g_test_add_func ("/file-operations/replace-parent-of-source", test_replace_parent_of_source);
     g_test_add_func ("/file-operations/merge-into-linked-folder", test_merge_into_linked_folder);
     g_test_add_func ("/file-operations/failed-copy", test_failed_copy);

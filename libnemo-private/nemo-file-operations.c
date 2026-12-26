@@ -4934,7 +4934,7 @@ typedef struct {
 	GFile *src;
 	GFile *dest;
 	GFile *dest_dir;
-	GtkWindow *parent;
+	GtkWindow **parent; /* The window can be closed until this runs */
 	ConflictResponseData *resp_data;
 } ConflictDialogData;
 
@@ -4945,7 +4945,7 @@ do_run_conflict_dialog (gpointer _data)
 	GtkWidget *dialog;
 	int response;
 
-	dialog = nemo_file_conflict_dialog_new (data->parent,
+	dialog = nemo_file_conflict_dialog_new (*data->parent,
 						    data->src,
 						    data->dest,
 						    data->dest_dir);
@@ -4980,7 +4980,7 @@ run_conflict_dialog (CommonJob *job,
     nemo_progress_info_pause (job->progress);
 
 	data = g_new0 (ConflictDialogData, 1);
-	data->parent = job->parent_window;
+	data->parent = &job->parent_window;
 	data->src = src;
 	data->dest = dest;
 	data->dest_dir = dest_dir;
@@ -5013,6 +5013,12 @@ get_target_file_for_display_name (GFile *dir,
 				  const gchar *name)
 {
 	GFile *dest;
+
+	if (*name == '\0' || strchr (name, '/') != NULL ||
+	    strcmp (name, ".") == 0 || strcmp (name, "..") == 0) {
+		/* Not a file in this folder */
+		return NULL;
+	}
 
 	dest = NULL;
 	dest = g_file_get_child_for_display_name (dir, name, NULL);
@@ -5315,9 +5321,13 @@ copy_move_file (CopyMoveJob *copy_job,
 			conflict_response_data_free (resp);
 			goto retry;
 		} else if (resp->id == CONFLICT_RESPONSE_RENAME) {
-			g_object_unref (dest);
-			dest = get_target_file_for_display_name (dest_dir,
-								 resp->new_name);
+			new_dest = get_target_file_for_display_name (dest_dir,
+								     resp->new_name);
+			if (new_dest != NULL) {
+				/* Otherwise ask again */
+				g_object_unref (dest);
+				dest = new_dest;
+			}
 			conflict_response_data_free (resp);
 			goto retry;
 		} else if (resp->id == CONFLICT_RESPONSE_AUTO_RENAME) {
@@ -6030,9 +6040,13 @@ move_file_prepare (CopyMoveJob *move_job,
 			conflict_response_data_free (resp);
 			goto retry;
 		} else if (resp->id == CONFLICT_RESPONSE_RENAME) {
-			g_object_unref (dest);
-			dest = get_target_file_for_display_name (dest_dir,
-								 resp->new_name);
+			new_dest = get_target_file_for_display_name (dest_dir,
+								     resp->new_name);
+			if (new_dest != NULL) {
+				/* Otherwise ask again */
+				g_object_unref (dest);
+				dest = new_dest;
+			}
 			conflict_response_data_free (resp);
 			goto retry;
 		} else if (resp->id == CONFLICT_RESPONSE_AUTO_RENAME) {

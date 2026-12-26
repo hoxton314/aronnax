@@ -389,6 +389,19 @@ set_source_and_destination (GtkWidget *w,
 	build_dialog_appearance (dialog);
 }
 
+/* The name is for the destination folder, not a path */
+static void
+update_rename_sensitivity (NemoFileConflictDialog *dialog)
+{
+	NemoFileConflictDialogDetails *details = dialog->details;
+	const char *name = gtk_entry_get_text (GTK_ENTRY (details->entry));
+
+	gtk_widget_set_sensitive (details->rename_button,
+				  !gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (details->checkbox)) &&
+				  strchr (name, '/') == NULL &&
+				  strcmp (name, ".") != 0 && strcmp (name, "..") != 0);
+}
+
 static void
 entry_text_changed_cb (GtkEditable *entry,
 		       NemoFileConflictDialog *dialog)
@@ -396,6 +409,8 @@ entry_text_changed_cb (GtkEditable *entry,
 	NemoFileConflictDialogDetails *details;
 
 	details = dialog->details;
+
+	update_rename_sensitivity (dialog);
 
 	/* The rename button is visible only if there's text
 	 * in the entry.
@@ -452,8 +467,7 @@ checkbox_toggled_cb (GtkToggleButton *t,
 
 	gtk_widget_set_sensitive (details->expander,
 				  !gtk_toggle_button_get_active (t));
-	gtk_widget_set_sensitive (details->rename_button,
-				  !gtk_toggle_button_get_active (t));
+	update_rename_sensitivity (dialog);
 
 	if  (!gtk_toggle_button_get_active (t) &&
 	     g_strcmp0 (gtk_entry_get_text (GTK_ENTRY (details->entry)),
