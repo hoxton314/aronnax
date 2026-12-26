@@ -1998,32 +1998,47 @@ attach_owner_combo_box (GtkGrid *grid,
 	return combo_box;
 }
 
-static gboolean
-file_has_prefix (NemoFile *file,
-		 GList *prefix_candidates)
+static GHashTable *
+get_directory_locations (GList *files)
 {
-	GList *p;
-	GFile *location, *candidate_location;
+	GHashTable *locations;
+	GList *l;
+
+	locations = g_hash_table_new_full (g_file_hash, (GEqualFunc) g_file_equal,
+					   g_object_unref, NULL);
+
+	for (l = files; l != NULL; l = l->next) {
+		if (nemo_file_is_directory (NEMO_FILE (l->data))) {
+			g_hash_table_add (locations, nemo_file_get_location (NEMO_FILE (l->data)));
+		}
+	}
+
+	return locations;
+}
+
+/* Whether any of the directories contains the file, at any depth */
+static gboolean
+file_is_inside (NemoFile *file,
+		GHashTable *directories)
+{
+	GFile *location, *parent;
+	gboolean found = FALSE;
+
+	if (g_hash_table_size (directories) == 0) {
+		return FALSE;
+	}
 
 	location = nemo_file_get_location (file);
 
-	for (p = prefix_candidates; p != NULL; p = p->next) {
-		if (file == p->data) {
-			continue;
-		}
-
-		candidate_location = nemo_file_get_location (NEMO_FILE (p->data));
-		if (g_file_has_prefix (location, candidate_location)) {
-			g_object_unref (location);
-			g_object_unref (candidate_location);
-			return TRUE;
-		}
-		g_object_unref (candidate_location);
+	while (!found && (parent = g_file_get_parent (location)) != NULL) {
+		g_object_unref (location);
+		location = parent;
+		found = g_hash_table_contains (directories, location);
 	}
 
 	g_object_unref (location);
 
-	return FALSE;
+	return found;
 }
 
 static gchar *
@@ -2056,8 +2071,11 @@ directory_contents_value_field_update (NemoPropertiesWindow *window)
 	GList *l;
 	guint file_unreadable;
 	goffset file_size;
+	GHashTable *directories;
 
 	g_assert (NEMO_IS_PROPERTIES_WINDOW (window));
+
+	directories = get_directory_locations (window->details->target_files);
 
 	status = NEMO_REQUEST_DONE;
 	total_count = window->details->total_count;
@@ -2068,7 +2086,7 @@ directory_contents_value_field_update (NemoPropertiesWindow *window)
 	for (l = window->details->target_files; l; l = l->next) {
 		file = NEMO_FILE (l->data);
 
-		if (file_has_prefix (file, window->details->target_files)) {
+		if (file_is_inside (file, directories)) {
 			/* don't count nested files twice */
 			continue;
 		}
@@ -2096,6 +2114,8 @@ directory_contents_value_field_update (NemoPropertiesWindow *window)
 			total_size += nemo_file_get_size (file);
 		}
 	}
+
+	g_hash_table_destroy (directories);
 
 	/* If we've already displayed the total once, don't do another visible
 	 * count-up if the deep_count happens to get invalidated.
@@ -2125,13 +2145,16 @@ directory_contents_value_field_update (NemoPropertiesWindow *window)
 			text = g_strdup ("...");
 		}
 	} else {
+		g_autofree gchar *count_text = g_strdup_printf ("%'d", total_count);
+
 		if (total_hidden > 0) {
+			g_autofree gchar *hidden_text = g_strdup_printf ("%'d", total_hidden);
+
 			text = g_strdup_printf (ngettext("%1$s item (and %2$s hidden)", "%1$s items (and %2$s hidden)", total_count),
-						g_strdup_printf("%'d", total_count),
-						g_strdup_printf("%'d", total_hidden));
+						count_text, hidden_text);
 		} else {
 			text = g_strdup_printf (ngettext("%1$s item", "%1$s items", total_count),
-						g_strdup_printf("%'d", total_count));
+						count_text);
 		}
 
 		if (unreadable_directory_count != 0) {
