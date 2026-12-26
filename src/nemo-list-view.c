@@ -4528,6 +4528,7 @@ nemo_list_view_dispose (GObject *object)
 
     g_signal_handlers_disconnect_by_func (gtk_settings_get_default (), update_date_fonts, list_view);
     g_signal_handlers_disconnect_by_func (nemo_preferences, update_date_fonts, list_view);
+    g_signal_handlers_disconnect_by_func (gnome_interface_preferences, update_date_fonts, list_view);
 
 	if (list_view->details->model) {
 		stop_cell_editing (list_view);
