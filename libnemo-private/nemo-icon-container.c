@@ -5979,6 +5979,7 @@ nemo_icon_container_add (NemoIconContainer *container,
 	/* Put it on both lists. */
 	details->icons = g_list_prepend (details->icons, icon);
 	icon->link = details->icons;
+	details->a11y_added_link = NULL;
 	details->new_icons = g_list_prepend (details->new_icons, icon);
 
 	g_hash_table_insert (details->icon_set, data, icon);
@@ -6030,10 +6031,10 @@ nemo_icon_container_remove (NemoIconContainer *container,
 	}
 
     gtk_widget_set_tooltip_text (GTK_WIDGET (EEL_CANVAS_ITEM (icon->item)->canvas), "");
+	g_signal_emit (container, signals[ICON_REMOVED], 0, icon->data);
+
 	icon_destroy (container, icon);
 	schedule_redo_layout (container);
-
-	g_signal_emit (container, signals[ICON_REMOVED], 0, icon);
 
 	return TRUE;
 }
@@ -7722,19 +7723,23 @@ nemo_icon_container_accessible_icon_added_cb (NemoIconContainer *container,
 						  gpointer data)
 {
 	NemoIcon *icon;
-	AtkObject *atk_parent;
-	AtkObject *atk_child;
-	int index;
+	NemoIconContainerDetails *details = container->details;
 
-	icon = g_hash_table_lookup (container->details->icon_set, icon_data);
+	icon = g_hash_table_lookup (details->icon_set, icon_data);
 	if (icon) {
-		atk_parent = ATK_OBJECT (data);
-		atk_child = atk_gobject_accessible_for_object
-			(G_OBJECT (icon->item));
-		index = g_list_index (container->details->icons, icon);
+		/* New icons are at the start of the list and announced from the
+		 * last one to the first, so only count once for all of them. */
+		if (details->a11y_added_link != NULL && icon->link->next == details->a11y_added_link) {
+			details->a11y_added_index--;
+		} else {
+			details->a11y_added_index = g_list_position (details->icons, icon->link);
+		}
+		details->a11y_added_link = icon->link;
 
-		g_signal_emit_by_name (atk_parent, "children_changed::add",
-				       index, atk_child, NULL);
+		/* No child: listeners get it from the index, and without any
+		 * there's no need to create an accessible for each icon. */
+		g_signal_emit_by_name (ATK_OBJECT (data), "children_changed::add",
+				       details->a11y_added_index, NULL, NULL);
 	}
 }
 
@@ -7749,11 +7754,11 @@ nemo_icon_container_accessible_icon_removed_cb (NemoIconContainer *container,
 	int index;
 
 	icon = g_hash_table_lookup (container->details->icon_set, icon_data);
-	if (icon) {
+	if (icon && nemo_icon_canvas_item_has_accessible (icon->item)) {
 		atk_parent = ATK_OBJECT (data);
 		atk_child = atk_gobject_accessible_for_object
 			(G_OBJECT (icon->item));
-		index = g_list_index (container->details->icons, icon);
+		index = g_list_position (container->details->icons, icon->link);
 
 		g_signal_emit_by_name (atk_parent, "children_changed::remove",
 				       index, atk_child, NULL);
