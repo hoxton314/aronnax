@@ -19,11 +19,14 @@ static gboolean test_send_to_mainloop (GIOSchedulerJob *job,
                                        GDestroyNotify   notify);
 
 static int test_syncfs (int fd);
+static int test_fsync (int fd);
 
 #define g_io_scheduler_job_send_to_mainloop test_send_to_mainloop
 #define syncfs test_syncfs
+#define fsync test_fsync
 #include "../libnemo-private/nemo-file-operations.c"
 #undef syncfs
+#undef fsync
 #undef g_io_scheduler_job_send_to_mainloop
 
 #include <libnemo-private/nemo-progress-info-manager.h>
@@ -92,6 +95,15 @@ test_syncfs (int fd)
     }
     errno = sync_errno;
     return sync_errno == 0 ? syncfs (fd) : -1;
+}
+
+static int fsync_errno;
+
+static int
+test_fsync (int fd)
+{
+    errno = fsync_errno;
+    return fsync_errno == 0 ? fsync (fd) : -1;
 }
 
 static gboolean
@@ -223,7 +235,7 @@ start (const char *setup)
     replace_after_rename = FALSE;
     error_answer = SKIP;
     n_conflicts = n_errors = 0;
-    sync_errno = n_syncs = n_unsynced = 0;
+    sync_errno = n_syncs = n_unsynced = fsync_errno = 0;
     nemo_file_undo_manager_set_action (NULL);
 }
 
@@ -369,6 +381,18 @@ test_replace_file (void)
     assert_contents ("ro/c", "old\n");
     state = sh ("stat -c %a-%y dst/a | cut -c1-14; chmod 755 ro");
     g_assert_cmpstr (state, ==, "640-2001-02-03");
+}
+
+static void
+test_replace_with_failing_fsync (void)
+{
+    start ("echo new > src/f; echo precious > dst/f");
+    fsync_errno = ENOSPC;
+    nemo_file_operations_copy (files ("src/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (n_errors, ==, 1);
+    assert_tree ("dst", "f");
+    assert_contents ("dst/f", "precious\n");
 }
 
 static void
@@ -809,6 +833,7 @@ main (int argc, char *argv[])
     g_test_add_func ("/file-operations/merge-into-linked-folder", test_merge_into_linked_folder);
     g_test_add_func ("/file-operations/failed-copy", test_failed_copy);
     g_test_add_func ("/file-operations/replace-file", test_replace_file);
+    g_test_add_func ("/file-operations/replace-with-failing-fsync", test_replace_with_failing_fsync);
     g_test_add_func ("/file-operations/cancelled-copy", test_cancelled_copy);
     g_test_add_func ("/file-operations/undo-redo-copy", test_undo_redo_copy);
     g_test_add_func ("/file-operations/undo-redo-duplicate", test_undo_redo_duplicate);

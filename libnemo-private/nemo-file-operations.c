@@ -4689,19 +4689,30 @@ native_file_exists (GFile *file, GStatBuf *statbuf)
 	return res;
 }
 
-static void
+/* Returns 0 or an errno */
+static int
 sync_native_file (GFile *file)
 {
+	GStatBuf statbuf;
 	char *path;
-	int fd;
+	int fd, result;
 
 	path = g_file_get_path (file);
 	fd = g_open (path, O_RDONLY | O_CLOEXEC, 0);
+	if (fd < 0 && errno == EACCES && g_lstat (path, &statbuf) == 0 &&
+	    g_chmod (path, S_IRUSR | S_IWUSR) == 0) {
+		/* The source was readable for its group only, for example */
+		fd = g_open (path, O_RDONLY | O_CLOEXEC, 0);
+		g_chmod (path, statbuf.st_mode & 07777);
+	}
+
+	result = fd >= 0 && fsync (fd) == 0 ? 0 : errno;
 	if (fd >= 0) {
-		fsync (fd);
 		close (fd);
 	}
 	g_free (path);
+
+	return result;
 }
 
 /* Like g_file_copy(), but a copy that fails or is cancelled part way doesn't
@@ -4720,6 +4731,7 @@ copy_file (CommonJob *job,
 	GStatBuf dest_stat;
 	GError *local_error;
 	gboolean dest_exists, use_partial, res;
+	int sync_errno;
 
 	local_error = NULL;
 
@@ -4764,11 +4776,16 @@ copy_file (CommonJob *job,
 		res = g_file_copy (src, partial, flags & ~G_FILE_COPY_OVERWRITE, job->cancellable,
 				   copy_file_progress_callback, pdata, &local_error);
 
-		if (res) {
-			if (dest_exists) {
-				/* As GIO does before replacing a file */
-				sync_native_file (partial);
-			}
+		/* As GIO does before replacing a file */
+		sync_errno = res && dest_exists ? sync_native_file (partial) : 0;
+
+		if (sync_errno != 0) {
+			remove_partial_file (partial);
+			g_set_error_literal (&local_error, G_IO_ERROR,
+					     g_io_error_from_errno (sync_errno),
+					     g_strerror (sync_errno));
+			res = FALSE;
+		} else if (res) {
 			res = g_file_move (partial, dest,
 					   (flags & G_FILE_COPY_OVERWRITE) |
 					   G_FILE_COPY_NOFOLLOW_SYMLINKS |
