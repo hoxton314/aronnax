@@ -19,6 +19,8 @@
 #include <gio/gio.h>
 #include <glib/gprintf.h>
 
+#include "nemo-xml-text.h"
+
 static void
 cleanup_tmp_dir (const gchar *tmp_dir,
                  GFile       *xml_file)
@@ -66,33 +68,6 @@ get_tmp_dir (GError **error)
     }
 
     return g_dir_make_tmp ("nemo-search-helper-XXXXXX", error);
-}
-
-gchar *
-run_regex_replace (const gchar  *pattern,
-                   gchar        *input,
-                   const gchar  *replacement,
-                   GError      **error)
-{
-    GRegex *re;
-    gchar *out;
-
-    out = NULL;
-
-    re = g_regex_new (pattern,
-                      G_REGEX_OPTIMIZE,
-                      0,
-                      error);
-
-    if (re == NULL) {
-        return NULL;
-    }
-
-    out = g_regex_replace_literal (re, input, -1, 0, replacement, 0, error);
-    g_free (input);
-    g_regex_unref (re);
-
-    return out;
 }
 
 int
@@ -226,6 +201,12 @@ main (int argc, char *argv[])
                                  content,
                                  " ",
                                  &error);
+
+    if (content == NULL) {
+        goto out;
+    }
+
+    content = decode_entities (content, &error);
 
     if (content == NULL) {
         goto out;
