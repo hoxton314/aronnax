@@ -133,6 +133,7 @@ struct NemoListViewDetails {
     guint column_widths_id;
     gboolean setting_column_width;
     gboolean revalidate_rows;
+    gboolean stay_at_top;
     PangoFontDescription *measured_font;
     gdouble measured_resolution;
 };
@@ -3857,11 +3858,35 @@ nemo_list_view_is_empty (NemoView *view)
 }
 
 static void
+nemo_list_view_begin_file_changes (NemoView *view)
+{
+	NemoListView *list_view;
+	GtkAdjustment *vadjustment;
+
+	list_view = NEMO_LIST_VIEW (view);
+	vadjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (list_view->details->tree_view));
+
+	list_view->details->stay_at_top =
+		nemo_view_get_loading (view) &&
+		gtk_adjustment_get_value (vadjustment) <= gtk_adjustment_get_lower (vadjustment);
+}
+
+static void
 nemo_list_view_end_file_changes (NemoView *view)
 {
 	NemoListView *list_view;
 
 	list_view = NEMO_LIST_VIEW (view);
+
+	/* The tree view keeps showing the same rows when others are added
+	 * above them. While loading that would scroll down a view nobody has
+	 * scrolled yet. */
+	if (list_view->details->stay_at_top && !nemo_list_model_is_empty (list_view->details->model)) {
+		GtkTreePath *path = gtk_tree_path_new_first ();
+
+		gtk_tree_view_scroll_to_cell (list_view->details->tree_view, path, NULL, TRUE, 0.0, 0.0);
+		gtk_tree_path_free (path);
+	}
 
 	if (list_view->details->new_selection_path) {
 		gtk_tree_view_set_cursor (list_view->details->tree_view,
@@ -4777,6 +4802,7 @@ nemo_list_view_class_init (NemoListViewClass *class)
 	nemo_view_class->start_renaming_file = nemo_list_view_start_renaming_file;
 	nemo_view_class->get_zoom_level = nemo_list_view_get_zoom_level;
 	nemo_view_class->zoom_to_level = nemo_list_view_zoom_to_level;
+	nemo_view_class->begin_file_changes = nemo_list_view_begin_file_changes;
 	nemo_view_class->end_file_changes = nemo_list_view_end_file_changes;
 	nemo_view_class->using_manual_layout = nemo_list_view_using_manual_layout;
 	nemo_view_class->get_view_id = nemo_list_view_get_id;
