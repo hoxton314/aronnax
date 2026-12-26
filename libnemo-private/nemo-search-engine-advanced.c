@@ -29,6 +29,9 @@
 #include <string.h>
 #include <glib.h>
 #include <gio/gio.h>
+#include <gio/gunixinputstream.h>
+#include <signal.h>
+#include <unistd.h>
 
 #define DEBUG_FLAG NEMO_DEBUG_SEARCH
 #include "nemo-debug.h"
@@ -49,11 +52,18 @@
 #define CONTENT_OVERLAP_SIZE (64 * 1024)
 #define CONTENT_LOOKBEHIND_SIZE 1024
 
+/* Give up on a helper that hasn't written anything for this long. */
+#define HELPER_TIMEOUT_MS (60 * 1000)
+#define HELPER_DEFAULT_PRIORITY 100
+#define HELPER_EXIT_CANNOT_START 127
+
 typedef struct {
     gchar *filename;
     gchar *def_path;
     gchar *exec_format;
-    /* future? */
+    gint priority;
+    gint index; /* in the order they were loaded */
+    gint cannot_start; /* atomic */
 } SearchHelper;
 
 typedef struct {
@@ -158,6 +168,8 @@ process_search_helper_file (const gchar *path)
     gchar *abs_try_path = NULL;
     gchar **mime_types = NULL;
     gsize n_types;
+    gint priority;
+    static gint n_loaded = 0;
     gint i;
 
     DEBUG ("Loading search helper: %s", path);
@@ -215,6 +227,13 @@ process_search_helper_file (const gchar *path)
         goto done;
     }
 
+    priority = HELPER_DEFAULT_PRIORITY;
+    if (g_key_file_has_key (key_file, SEARCH_HELPER_GROUP, "Priority", NULL)) {
+        priority = g_key_file_get_integer (key_file, SEARCH_HELPER_GROUP, "Priority", NULL);
+    }
+
+    n_loaded++;
+
     /* The helper table is keyed to mimetype strings, which will point to the same value */
 
     for (i = 0; i < n_types; i++) {
@@ -228,6 +247,8 @@ process_search_helper_file (const gchar *path)
         helper->filename = g_path_get_basename (path);
         helper->def_path = g_strdup (path);
         helper->exec_format = g_strdup (exec_format);
+        helper->priority = priority;
+        helper->index = n_loaded;
 
         existing = g_hash_table_lookup (search_helpers, mime_type);
 
@@ -663,6 +684,88 @@ send_batch (SearchThreadData *data)
     G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE "," \
     G_FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE
 
+/* Between fork and exec. The helper gets its own process group, so that
+ * programs it runs can be stopped along with it. */
+static void
+helper_child_setup (gpointer user_data)
+{
+    setpgid (0, 0);
+}
+
+static void
+stop_helper (GSubprocess *proc)
+{
+    const gchar *identifier = g_subprocess_get_identifier (proc);
+    pid_t pid;
+    gint i;
+
+    if (identifier == NULL) {
+        return;
+    }
+
+    /* Ask first, a helper may have temporary files to clean up. */
+    pid = atoi (identifier);
+    kill (-pid, SIGTERM);
+
+    for (i = 0; i < 40 && g_subprocess_get_identifier (proc) != NULL; i++) {
+        g_usleep (50 * 1000);
+    }
+
+    if (g_subprocess_get_identifier (proc) != NULL) {
+        kill (-pid, SIGKILL);
+    }
+}
+
+/* Fills the buffer unless the file or the output of the helper ends. */
+static gboolean
+read_piece (GInputStream  *stream,
+            guint8        *buffer,
+            gsize          size,
+            gsize         *bytes_read,
+            GCancellable  *cancellable,
+            GError       **error)
+{
+    GPollFD fds[2];
+    gint n_fds = 1;
+
+    if (!G_IS_UNIX_INPUT_STREAM (stream)) {
+        return g_input_stream_read_all (stream, buffer, size, bytes_read, cancellable, error);
+    }
+
+    *bytes_read = 0;
+
+    fds[0].fd = g_unix_input_stream_get_fd (G_UNIX_INPUT_STREAM (stream));
+    fds[0].events = G_IO_IN;
+    if (g_cancellable_make_pollfd (cancellable, &fds[1])) {
+        n_fds++;
+    }
+
+    while (*bytes_read < size) {
+        gssize n = -1;
+
+        fds[0].revents = fds[1].revents = 0;
+
+        if (g_poll (fds, n_fds, HELPER_TIMEOUT_MS) == 0) {
+            g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "The search helper stopped responding");
+        } else {
+            n = g_input_stream_read (stream, buffer + *bytes_read, size - *bytes_read, cancellable, error);
+        }
+
+        if (n <= 0) {
+            size = n < 0 ? 0 : size;
+            break;
+        }
+
+        *bytes_read += n;
+    }
+
+    if (n_fds > 1) {
+        g_cancellable_release_fd (cancellable);
+    }
+
+    return size > 0;
+}
+
 static GInputStream *
 get_stream_from_helper (SearchHelper *helper,
                         GFile        *file,
@@ -670,6 +773,7 @@ get_stream_from_helper (SearchHelper *helper,
                         GError      **error)
 {
     GSubprocess *helper_proc;
+    GSubprocessLauncher *launcher;
     GSubprocessFlags flags;
     GInputStream *stream;
     GString *command_line;
@@ -709,7 +813,10 @@ get_stream_from_helper (SearchHelper *helper,
         flags |= G_SUBPROCESS_FLAGS_STDERR_SILENCE;
     }
 
-    helper_proc = g_subprocess_newv ((const gchar * const *) argv, flags, error);
+    launcher = g_subprocess_launcher_new (flags);
+    g_subprocess_launcher_set_child_setup (launcher, helper_child_setup, NULL, NULL);
+    helper_proc = g_subprocess_launcher_spawnv (launcher, (const gchar * const *) argv, error);
+    g_object_unref (launcher);
 
     stream = NULL;
 
@@ -922,6 +1029,7 @@ static FileSearchResult *
 search_stream (SearchThreadData *data,
                GFile            *file,
                GInputStream     *stream,
+               gboolean         *reached_end,
                GError          **error)
 {
     TextDecoder decoder = { TEXT_ENCODING_UNKNOWN, g_string_new (NULL), '\0', FALSE };
@@ -935,8 +1043,8 @@ search_stream (SearchThreadData *data,
         GString *text = decoder.text;
         gsize length, limit, used, keep_from;
 
-        if (!g_input_stream_read_all (stream, buffer + pending, CONTENT_CHUNK_SIZE - pending,
-                                      &length, data->cancellable, error)) {
+        if (!read_piece (stream, buffer + pending, CONTENT_CHUNK_SIZE - pending,
+                         &length, data->cancellable, error)) {
             break;
         }
 
@@ -1000,11 +1108,13 @@ search_stream (SearchThreadData *data,
     }
 
     g_string_free (decoder.text, TRUE);
+    *reached_end = at_end;
 
     return fsr;
 }
 
-static void
+/* Returns FALSE if the helper turned out not to work at all. */
+static gboolean
 search_for_content_hits (SearchThreadData *data,
                          GFile            *file,
                          SearchHelper     *helper)
@@ -1013,22 +1123,39 @@ search_for_content_hits (SearchThreadData *data,
     GInputStream *stream;
     GError *error = NULL;
     FileSearchResult *fsr = NULL;
+    gboolean reached_end = FALSE;
+    gboolean can_start = TRUE;
 
     if (helper != NULL) {
         stream = get_stream_from_helper (helper, file, &helper_proc, &error);
+        if (stream == NULL) {
+            g_atomic_int_set (&helper->cannot_start, TRUE);
+            can_start = FALSE;
+        }
     } else {
         // text/plain
         stream = G_INPUT_STREAM (g_file_read (file, data->cancellable, &error));
     }
 
     if (stream != NULL) {
-        fsr = search_stream (data, file, stream, &error);
+        fsr = search_stream (data, file, stream, &reached_end, &error);
         g_input_stream_close (stream, NULL, NULL);
     }
 
     // GSubprocess owns the input stream for its STDOUT, but we own it for the text/plain stream.
     if (helper_proc != NULL) {
+        if (!reached_end) {
+            stop_helper (helper_proc);
+        }
         g_subprocess_wait (helper_proc, NULL, NULL);
+
+        if (g_subprocess_get_if_exited (helper_proc) &&
+            g_subprocess_get_exit_status (helper_proc) == HELPER_EXIT_CANNOT_START) {
+            g_warning ("Search helper '%s' can't run, it probably misses a library or module it needs. "
+                       "Not using it any more.", helper->filename);
+            g_atomic_int_set (&helper->cannot_start, TRUE);
+            can_start = FALSE;
+        }
         g_object_unref (helper_proc);
     } else {
         g_clear_object (&stream);
@@ -1047,6 +1174,8 @@ search_for_content_hits (SearchThreadData *data,
         data->hit_list = g_list_prepend (data->hit_list, fsr);
         g_mutex_unlock (&data->hit_list_lock);
     }
+
+    return can_start;
 }
 
 static gboolean
@@ -1118,41 +1247,47 @@ should_skip_child (SearchThreadData *data, GFileInfo *info, GFile *file, gboolea
     return TRUE;
 }
 
-typedef struct
+/* A helper made for exactly this type is preferred to one for a more general
+ * type, then the priority decides, then the one loaded last. */
+static SearchHelper *
+find_helper_for_content_type (const gchar *content_type)
 {
-    GList *helpers;
-    const gchar *content_type;
-} SearchHelperFindData;
+    GHashTableIter iter;
+    gpointer key, value;
+    SearchHelper *best = NULL;
+    gboolean best_exact = FALSE;
 
-static void
-find_matching_helper (gpointer key,
-                      gpointer value,
-                      gpointer user_data)
-{
-    SearchHelperFindData *data = user_data;
+    g_hash_table_iter_init (&iter, search_helpers);
 
-    const gchar *file_content_type = data->content_type;
-    const gchar *helper_mime_type = key;
-    if (g_content_type_is_mime_type (file_content_type, helper_mime_type)) {
-        GList *i;
-        GList *helper_list = value;
+    while (g_hash_table_iter_next (&iter, &key, &value)) {
+        gboolean exact;
+        GList *l;
 
-        for (i = helper_list; i != NULL; i = i->next) {
-            data->helpers = g_list_prepend (data->helpers, i->data);
+        if (!g_content_type_is_mime_type (content_type, key)) {
+            continue;
+        }
+
+        exact = g_content_type_equals (content_type, key);
+
+        for (l = value; l != NULL; l = l->next) {
+            SearchHelper *helper = l->data;
+
+            if (g_atomic_int_get (&helper->cannot_start)) {
+                continue;
+            }
+
+            if (best == NULL ||
+                exact > best_exact ||
+                (exact == best_exact &&
+                 (helper->priority > best->priority ||
+                  (helper->priority == best->priority && helper->index > best->index)))) {
+                best = helper;
+                best_exact = exact;
+            }
         }
     }
-}
 
-static GList *
-lookup_helpers_for_content_type (const gchar *content_type)
-{
-    SearchHelperFindData find_data = { NULL, content_type };
-
-    g_hash_table_foreach (search_helpers,
-                          (GHFunc) find_matching_helper,
-                          (gpointer) &find_data);
-
-    return find_data.helpers;
+    return best;
 }
 
 static void
@@ -1271,17 +1406,10 @@ visit_directory (GFile *dir, SearchThreadData *data)
                     if (g_content_type_is_a (content_type, "text/plain")) {
                         search_for_content_hits (data, child, NULL);
                     } else {
-                        GList *helpers = lookup_helpers_for_content_type (content_type);
-                        if (helpers != NULL) {
-                            GList *i;
+                        SearchHelper *helper;
 
-                            for (i = helpers; i != NULL; i = i->next) {
-                                SearchHelper *helper = i->data;
-                                search_for_content_hits (data, child, helper);
-                            }
-
-                            g_list_free (helpers);
-                        }
+                        while ((helper = find_helper_for_content_type (content_type)) != NULL &&
+                               !search_for_content_hits (data, child, helper));
                     }
                 }
             } else {
