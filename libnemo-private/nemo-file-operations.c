@@ -3458,7 +3458,7 @@ str_replace (char *str,
 	success = FALSE;
 	for (i = 0; str[i] != '\0'; i++) {
 		if (strchr (FAT_FORBIDDEN_CHARACTERS, str[i]) ||
-			str[i] < 32) {
+			(guchar) str[i] < 32) {
 			success = TRUE;
 			str[i] = replacement;
 		}
@@ -3481,6 +3481,7 @@ make_file_name_valid_for_dest_fs (char *filename,
 		    !strcmp (dest_fs_type, "fuse") ||
 		    !strcmp (dest_fs_type, "exfat") ||
 		    !strcmp (dest_fs_type, "ntfs") ||
+		    !strcmp (dest_fs_type, "ntfs3") ||
 		    !strcmp (dest_fs_type, "msdos") ||
 		    !strcmp (dest_fs_type, "msdosfs")) {
 			gboolean ret;

@@ -681,6 +681,27 @@ test_undo_redo_create (void)
     assert_contents ("dst/Untitled Folder/x", "x\n");
 }
 
+static void
+test_fat_names (void)
+{
+    const char *names[][2] = {
+        { "raport: \305\202\303\263d\305\272.txt", "raport_ \305\202\303\263d\305\272.txt" },
+        { "\346\227\245\346\234\254", "\346\227\245\346\234\254" },
+        { "a\tb?", "a_b_" },
+    };
+    const char *types[] = { "msdos", "exfat", "ntfs", "ntfs3", "fuse" };
+    guint i, j;
+
+    for (i = 0; i < G_N_ELEMENTS (names); i++) {
+        for (j = 0; j < G_N_ELEMENTS (types); j++) {
+            g_autofree char *name = g_strdup (names[i][0]);
+
+            make_file_name_valid_for_dest_fs (name, types[j]);
+            g_assert_cmpstr (name, ==, names[i][1]);
+        }
+    }
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -735,6 +756,7 @@ main (int argc, char *argv[])
     g_test_add_func ("/file-operations/undo-redo-create", test_undo_redo_create);
     g_test_add_func ("/file-operations/undo-after-skip", test_undo_after_skip);
     g_test_add_func ("/file-operations/undo-permissions", test_undo_permissions);
+    g_test_add_func ("/file-operations/fat-names", test_fat_names);
     g_test_add_func ("/file-operations/trash-keeps-similar-favorites", test_trash_keeps_similar_favorites);
 
     result = g_test_run ();
