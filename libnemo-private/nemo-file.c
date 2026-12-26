@@ -8239,6 +8239,16 @@ nemo_file_is_not_yet_confirmed (NemoFile *file)
 	return !file->details->got_file_info;
 }
 
+/* Whether its directory reported it with "files_added", as opposed to a file
+ * that was only asked for and may not even exist. */
+gboolean
+nemo_file_is_added (NemoFile *file)
+{
+	g_return_val_if_fail (NEMO_IS_FILE (file), FALSE);
+
+	return file->details->is_added;
+}
+
 /**
  * nemo_file_check_if_ready
  *

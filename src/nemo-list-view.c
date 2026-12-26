@@ -3562,7 +3562,13 @@ nemo_list_view_file_changed (NemoView *view, NemoFile *file, NemoDirectory *dire
 
 	listview = NEMO_LIST_VIEW (view);
 
-	nemo_list_model_file_changed (listview->details->model, file, directory);
+	if (nemo_file_is_added (file) &&
+	    !nemo_list_model_get_tree_iter_from_file (listview->details->model, file, directory, &iter)) {
+		/* It used to have a name we don't show */
+		nemo_list_view_add_file (view, file, directory);
+	} else {
+		nemo_list_model_file_changed (listview->details->model, file, directory);
+	}
 
 	if (listview->details->renaming_file != NULL &&
 	    file == listview->details->renaming_file &&

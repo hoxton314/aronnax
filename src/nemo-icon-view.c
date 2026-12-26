@@ -514,6 +514,14 @@ nemo_icon_view_file_changed (NemoView *view, NemoFile *file, NemoDirectory *dire
 	icon_view = NEMO_ICON_VIEW (view);
 
 	if (!icon_view->details->is_desktop) {
+		if (nemo_file_is_added (file) &&
+		    nemo_icon_container_add (get_icon_container (icon_view),
+					     NEMO_ICON_CONTAINER_ICON_DATA (file))) {
+			/* It used to have a name we don't show */
+			nemo_file_ref (file);
+			return;
+		}
+
 		nemo_icon_container_request_update
 			(get_icon_container (icon_view),
 			 NEMO_ICON_CONTAINER_ICON_DATA (file));
