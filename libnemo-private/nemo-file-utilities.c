@@ -1346,6 +1346,7 @@ ensure_dirs_task_ready_cb (GObject *_source,
 
 	g_list_free (original_dirs);
 
+	g_clear_weak_pointer (&data->parent_window);
 	g_hash_table_unref (data->original_dirs_hash);
 	g_free (data);
 }
@@ -1381,7 +1382,8 @@ restore_files_ensure_parent_directories (GHashTable *original_dirs_hash,
 	GTask *ensure_dirs_task;
 
 	data = g_new0 (RestoreFilesData, 1);
-	data->parent_window = parent_window;
+	/* It can be closed until the thread is done */
+	g_set_weak_pointer (&data->parent_window, parent_window);
 	data->original_dirs_hash = g_hash_table_ref (original_dirs_hash);
 
 	ensure_dirs_task = g_task_new (NULL, NULL, ensure_dirs_task_ready_cb, data);
