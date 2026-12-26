@@ -400,6 +400,22 @@ nemo_search_engine_advanced_create_content_regex (NemoQuery  *query,
                         error);
 }
 
+/* "/dev" covers "/dev/shm", but not "/devel". */
+static gboolean
+path_is_in_folder (const gchar *path,
+                   const gchar *folder)
+{
+    gsize len = strlen (folder);
+
+    while (len > 1 && folder[len - 1] == '/') {
+        len--;
+    }
+
+    return len > 0 &&
+           strncmp (path, folder, len) == 0 &&
+           (path[len] == '\0' || path[len] == '/' || folder[len - 1] == '/');
+}
+
 static SearchThreadData *
 search_thread_data_new (NemoSearchEngineAdvanced *engine,
 			NemoQuery *query)
@@ -497,7 +513,8 @@ search_thread_data_new (NemoSearchEngineAdvanced *engine,
     gchar **folders_array = g_settings_get_strv (nemo_search_preferences, NEMO_PREFERENCES_SEARCH_SKIP_FOLDERS);
     for (i = 0; i < g_strv_length (folders_array); i++) {
         /* Don't add an ancestor of the current location if it's in the skip list */
-        if (g_str_has_prefix (g_file_peek_path (location), folders_array[i])) {
+        if (g_file_peek_path (location) != NULL &&
+            path_is_in_folder (g_file_peek_path (location), folders_array[i])) {
             DEBUG ("Ignoring skip folder that is an ancestor to the search root: '%s'", folders_array[i]);
             continue;
         }
@@ -648,6 +665,7 @@ send_batch (SearchThreadData *data)
 	G_FILE_ATTRIBUTE_STANDARD_IS_HIDDEN "," \
 	G_FILE_ATTRIBUTE_STANDARD_TYPE "," \
     G_FILE_ATTRIBUTE_STANDARD_SIZE "," \
+    G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK "," \
 	G_FILE_ATTRIBUTE_ID_FILE
 
 #define CONTENT_SEARCH_ATTRIBUTES \
@@ -904,7 +922,7 @@ hash_func_check_skip_file (gpointer key,
     const gchar *path = user_data;
 
     /* Check the absolute path prefix for skip entries like '/proc' */
-    if (g_str_has_prefix (path, entry)) {
+    if (path_is_in_folder (path, entry)) {
         return TRUE;
     }
 
@@ -920,7 +938,7 @@ hash_func_check_skip_dir (gpointer key,
     const gchar *path = user_data;
 
     /* Check the absolute path prefix for skip entries like '/proc' */
-    if (g_str_has_prefix (path, entry)) {
+    if (path_is_in_folder (path, entry)) {
         return TRUE;
     }
 
@@ -937,7 +955,18 @@ static gboolean
 should_skip_child (SearchThreadData *data, GFileInfo *info, GFile *file, gboolean is_dir)
 {
     const gchar *path = g_file_peek_path (file);
-    g_autofree gchar *resolved_path = realpath (path, NULL);
+    g_autofree gchar *resolved_path = NULL;
+
+    if (path == NULL) {
+        /* No local path, as in the trash or admin: only folder names can be
+         * checked. Links aren't followed, their target is unknown. */
+        g_autofree gchar *basename = g_file_get_basename (file);
+
+        return g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) ||
+               g_hash_table_contains (data->skip_folders, basename);
+    }
+
+    resolved_path = realpath (path, NULL);
 
     DEBUG ("Skip check: '%s' realpath is '%s'", path, resolved_path);
 
