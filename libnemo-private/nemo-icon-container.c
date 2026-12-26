@@ -7576,18 +7576,25 @@ nemo_icon_container_set_highlighted_for_clipboard (NemoIconContainer *container,
 	GList *l;
 	NemoIcon *icon;
 	gboolean highlighted_for_clipboard;
+	GHashTable *highlighted;
 
 	g_return_if_fail (NEMO_IS_ICON_CONTAINER (container));
 
+	highlighted = g_hash_table_new (NULL, NULL);
+	for (l = clipboard_icon_data; l != NULL; l = l->next) {
+		g_hash_table_add (highlighted, l->data);
+	}
+
 	for (l = container->details->icons; l != NULL; l = l->next) {
 		icon = l->data;
-		highlighted_for_clipboard = (g_list_find (clipboard_icon_data, icon->data) != NULL);
+		highlighted_for_clipboard = g_hash_table_contains (highlighted, icon->data);
 
 		eel_canvas_item_set (EEL_CANVAS_ITEM (icon->item),
 				     "highlighted-for-clipboard", highlighted_for_clipboard,
 				     NULL);
 	}
 
+	g_hash_table_destroy (highlighted);
 }
 
 /* NemoIconContainerAccessible */

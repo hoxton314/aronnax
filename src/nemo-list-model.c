@@ -84,7 +84,7 @@ struct NemoListModelDetails {
 
 	GPtrArray *columns;
 
-	GList *highlight_files;
+	GHashTable *highlight_files; /* a set */
     gboolean temp_unsorted;
     gboolean expansion_enabled;
 
@@ -408,8 +408,7 @@ nemo_list_model_get_value (GtkTreeModel *tree_model, GtkTreeIter *iter, int colu
 			nemo_icon_info_unref (icon_info);
 
 			if (model->details->highlight_files != NULL &&
-			    g_list_find_custom (model->details->highlight_files,
-			                        file, (GCompareFunc) nemo_file_compare_location))
+			    g_hash_table_contains (model->details->highlight_files, file))
 			{
 				rendered_icon = eel_create_spotlight_pixbuf (icon);
 
@@ -1727,10 +1726,7 @@ nemo_list_model_finalize (GObject *object)
 
 	model = NEMO_LIST_MODEL (object);
 
-	if (model->details->highlight_files != NULL) {
-		nemo_file_list_free (model->details->highlight_files);
-		model->details->highlight_files = NULL;
-	}
+	g_clear_pointer (&model->details->highlight_files, g_hash_table_destroy);
 
 	g_free (model->details);
 
@@ -1920,19 +1916,27 @@ void
 nemo_list_model_set_highlight_for_files (NemoListModel *model,
 					     GList *files)
 {
-	if (model->details->highlight_files != NULL) {
-		g_list_foreach (model->details->highlight_files,
-		                refresh_row, model);
-		nemo_file_list_free (model->details->highlight_files);
-		model->details->highlight_files = NULL;
-	}
+	GHashTable *old_files = model->details->highlight_files;
+	GList *l;
+
+	model->details->highlight_files = NULL;
 
 	if (files != NULL) {
-		model->details->highlight_files = nemo_file_list_copy (files);
-		g_list_foreach (model->details->highlight_files,
-		                refresh_row, model);
-
+		model->details->highlight_files =
+			g_hash_table_new_full (NULL, NULL, (GDestroyNotify) nemo_file_unref, NULL);
+		for (l = files; l != NULL; l = l->next) {
+			g_hash_table_add (model->details->highlight_files, nemo_file_ref (l->data));
+		}
 	}
+
+	if (old_files != NULL) {
+		l = g_hash_table_get_keys (old_files);
+		g_list_foreach (l, refresh_row, model);
+		g_list_free (l);
+		g_hash_table_destroy (old_files);
+	}
+
+	g_list_foreach (files, refresh_row, model);
 }
 
 void
