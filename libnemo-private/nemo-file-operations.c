@@ -2148,7 +2148,8 @@ trash_files (CommonJob *job, GList *files, guint *files_skipped)
                 for (iter = infos; iter != NULL; iter = iter->next) {
                     XAppFavoriteInfo *info = (XAppFavoriteInfo *) iter->data;
 
-                    if (info->uri && g_str_has_prefix (info->uri, uri)) {
+                    if (info->uri && g_str_has_prefix (info->uri, uri) &&
+                        info->uri[strlen (uri)] == '/') {
                         to_remove = g_list_prepend (to_remove, g_strdup (info->uri));
                     }
                 }
