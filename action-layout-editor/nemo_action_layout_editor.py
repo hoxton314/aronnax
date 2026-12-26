@@ -938,7 +938,7 @@ class NemoActionsOrganizer(Gtk.Box):
                     modal=True,
                     message_type=Gtk.MessageType.ERROR,
                     buttons=Gtk.ButtonsType.OK,
-                    text=_("This key combination is already in use by Nemo (%s). It cannot be changed.") % label,
+                    text=_("This key combination is already in use by Nemo (%s). It cannot be changed.").replace("Nemo", "Aronnax") % label,
                     use_markup=True
                 )
                 dialog.run()
@@ -1529,6 +1529,8 @@ class EditorWindow():
     def __init__(self):
         self.builder = Gtk.Builder.new_from_resource("/org/nemo/action-layout-editor/nemo-action-layout-editor.glade")
         self.main_window = self.builder.get_object("main_window")
+        self.main_window.set_icon_name(leconfig.PACKAGE)
+        self.main_window.set_title(_("Nemo Actions Layout Editor").replace("Nemo", "Aronnax"))
         self.hamburger_button = self.builder.get_object("hamburger_button")
         self.editor = NemoActionsOrganizer(self.main_window, self.builder)
         self.main_window.add(self.editor)
