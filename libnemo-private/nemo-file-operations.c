@@ -137,7 +137,8 @@ typedef struct {
 	GFile *undo_source;
 	gboolean undo_recorded;
 	/* Sources of a move that were copied, last one first. They are removed
-	 * once their copies are on the disk with this file descriptor. */
+	 * once their copies are on the disk with this file descriptor. It is
+	 * opened before copying and kept, to learn of all errors since then. */
 	GList *copied_sources;
 	goffset copied_bytes;
 	int sync_fd;
@@ -4019,6 +4020,8 @@ remove_moved_dir (CopyMoveJob *copy_job,
  * not leave a few files in both places */
 #define CANCELLED_SYNC_TIMEOUT 5
 
+static int sync_native_file (GFile *file);
+
 typedef struct {
 	GFile *src;
 	GFile *dest; /* NULL for a folder, which follows its contents */
@@ -4100,6 +4103,15 @@ sync_filesystem (int fd, GCancellable *cancellable)
 	return result;
 }
 
+/* A link has no contents, and opening it would lead elsewhere */
+static int
+sync_copied_file (GFile *file)
+{
+	GStatBuf statbuf;
+
+	return native_file_exists (file, &statbuf) && S_ISLNK (statbuf.st_mode) ? 0 : sync_native_file (file);
+}
+
 static void
 remove_copied_sources (CopyMoveJob *copy_job)
 {
@@ -4119,7 +4131,18 @@ remove_copied_sources (CopyMoveJob *copy_job)
 	copy_job->copied_sources = g_list_reverse (copy_job->copied_sources);
 	kept_dirs = g_hash_table_new_full (g_file_hash, (GEqualFunc)g_file_equal, g_object_unref, NULL);
 
-	result = copy_job->sync_fd >= 0 ? sync_filesystem (copy_job->sync_fd, job->cancellable) : 0;
+	result = 0;
+	if (copy_job->sync_fd >= 0) {
+		result = sync_filesystem (copy_job->sync_fd, job->cancellable);
+	} else {
+		/* The folder can't be opened, for example without read permission */
+		for (l = copy_job->copied_sources; l != NULL && result == 0; l = l->next) {
+			copied = l->data;
+			if (copied->dest != NULL) {
+				result = sync_copied_file (copied->dest);
+			}
+		}
+	}
 	if (result != 0 && result != ETIMEDOUT && copy_job->writeback_error == NULL) {
 		/* Reported by finish_writeback_pacer() */
 		g_set_error_literal (&copy_job->writeback_error, G_IO_ERROR,
@@ -4180,10 +4203,34 @@ remove_copied_sources (CopyMoveJob *copy_job)
 	g_clear_pointer (&copy_job->copied_sources, g_list_free);
 	g_hash_table_unref (kept_dirs);
 	copy_job->copied_bytes = 0;
-	if (copy_job->sync_fd >= 0) {
-		close (copy_job->sync_fd);
-		copy_job->sync_fd = -1;
+}
+
+/* Called before copying to dest */
+static void
+prepare_sync (CopyMoveJob *copy_job, GFile *dest)
+{
+	GFile *dest_dir;
+	GStatBuf statbuf;
+	char *path;
+
+	dest_dir = g_file_get_parent (dest);
+	path = g_file_get_path (dest_dir);
+
+	if (g_stat (path, &statbuf) != 0) {
+		statbuf.st_dev = 0;
 	}
+	if (statbuf.st_dev == 0 || statbuf.st_dev != copy_job->sync_dev) {
+		/* The destination can have other filesystems mounted in it */
+		remove_copied_sources (copy_job);
+		if (copy_job->sync_fd >= 0) {
+			close (copy_job->sync_fd);
+		}
+		copy_job->sync_fd = g_open (path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+		copy_job->sync_dev = statbuf.st_dev;
+	}
+
+	g_free (path);
+	g_object_unref (dest_dir);
 }
 
 static void
@@ -4194,22 +4241,6 @@ add_copied_source (CopyMoveJob *copy_job,
 		   goffset bytes)
 {
 	CopiedSource *copied;
-	GFile *dest_dir;
-	GStatBuf dest_stat;
-	char *path;
-
-	if (dest != NULL && native_file_exists (dest, &dest_stat) &&
-	    (copy_job->copied_sources == NULL || dest_stat.st_dev != copy_job->sync_dev)) {
-		/* The destination can have other filesystems mounted in it */
-		remove_copied_sources (copy_job);
-
-		dest_dir = g_file_get_parent (dest);
-		path = g_file_get_path (dest_dir);
-		copy_job->sync_fd = g_open (path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
-		copy_job->sync_dev = dest_stat.st_dev;
-		g_free (path);
-		g_object_unref (dest_dir);
-	}
 
 	copied = g_new0 (CopiedSource, 1);
 	copied->src = g_object_ref (src);
@@ -4862,6 +4893,14 @@ move_file (CommonJob *job,
 		return FALSE;
 	}
 	g_error_free (local_error);
+
+	if (g_file_is_native (dest)) {
+		prepare_sync (pdata->job, dest);
+		if (job_aborted (job)) {
+			g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "");
+			return FALSE;
+		}
+	}
 
 	if (!copy_file (job, src, src_info, dest, flags | G_FILE_COPY_ALL_METADATA, pdata, error)) {
 		return FALSE;
@@ -6327,6 +6366,10 @@ common = &job->common;
 	}
 
 	remove_copied_sources (job);
+	if (job->sync_fd >= 0) {
+		close (job->sync_fd);
+		job->sync_fd = -1;
+	}
 }
 
 

@@ -604,6 +604,24 @@ test_move_syncs_before_removing (void)
     assert_tree ("src", "6 foo foo/1");
     g_assert_cmpint (nemo_file_undo_manager_get_state (), ==, NEMO_FILE_UNDO_MANAGER_STATE_NONE);
 
+    /* A folder that can't be opened to sync its filesystem */
+    start ("echo 7 > src/7; ln -s nowhere src/8");
+    cleanup = g_strdup_printf ("mkdir '%s/wo'; chmod 300 '%s/wo'", other, other);
+    g_free (sh (cleanup));
+    g_clear_pointer (&cleanup, g_free);
+    cleanup = g_build_filename (other, "wo", NULL);
+    fsync_errno = EIO;
+    nemo_file_operations_move (files ("src/7", NULL), NULL, folder (cleanup), NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (n_errors, ==, 1);
+    assert_tree ("src", "7 8@");
+    fsync_errno = 0;
+    nemo_file_operations_move (files ("src/7", "src/8", NULL), NULL, folder (cleanup), NULL, NULL, NULL);
+    run_operations ();
+    assert_tree ("src", "");
+    g_assert_cmpint (n_syncs, ==, 0);
+    g_clear_pointer (&cleanup, g_free);
+
     /* Sources that can't be removed */
     start ("mkdir -p src/ro/sub; echo 1 > src/ro/sub/r; echo 2 > src/ro/s; chmod 555 src/ro/sub");
     nemo_file_operations_move (files ("src/ro", NULL), NULL, folder (other), NULL, NULL, NULL);
