@@ -303,7 +303,7 @@ tree_node_get_icon (TreeNode *node,
                     NemoFileIconFlags flags)
 {
 	if (node->parent == NULL) {
-		return node->icon;
+		return node->icon != NULL ? g_object_ref (node->icon) : NULL;
 	}
 	return get_menu_icon_for_file (node, node->file, flags);
 }

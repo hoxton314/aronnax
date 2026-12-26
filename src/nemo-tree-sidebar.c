@@ -1479,6 +1479,8 @@ icon_data_func (GtkTreeViewColumn *tree_column,
     g_object_set (cell,
                   "gicon", icon,
                   NULL);
+
+    g_clear_object (&icon);
 }
 
 static void
