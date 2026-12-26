@@ -2684,7 +2684,9 @@ prioritize_visible_files (NemoListView *view)
                                 NEMO_LIST_MODEL_FILE_COLUMN, &file, -1);
 
             /* We'll catch some files twice, so filter them out */
-            if (file != NULL && file != last_file) {
+            /* Those that were visible before have loaded their attributes, at most
+             * their thumbnail is still being made */
+            if (file != NULL && file != last_file && (!shown || nemo_file_is_thumbnailing (file))) {
                 last_file = file;
 
                 if (nemo_file_get_load_deferred_attrs (file) == NEMO_FILE_LOAD_DEFERRED_ATTRS_NO) {
