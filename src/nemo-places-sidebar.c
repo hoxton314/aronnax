@@ -4825,6 +4825,7 @@ nemo_places_sidebar_dispose (GObject *object)
 
     clear_disk_space_watches (sidebar);
     g_clear_object (&sidebar->progress_info_manager);
+	g_clear_object (&sidebar->store_filter);
 	g_clear_object (&sidebar->store);
 
     g_clear_pointer (&sidebar->top_bookend_uri, g_free);
