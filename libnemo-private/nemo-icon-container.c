@@ -5615,11 +5615,10 @@ icon_destroy (NemoIconContainer *container,
 
 	details = container->details;
 
-	item = g_list_find (details->icons, icon);
-	item = item->next ? item->next : item->prev;
+	item = icon->link->next ? icon->link->next : icon->link->prev;
 	icon_to_focus = (item != NULL) ? item->data : NULL;
 
-	details->icons = g_list_remove (details->icons, icon);
+	details->icons = g_list_delete_link (details->icons, icon->link);
 	details->new_icons = g_list_remove (details->new_icons, icon);
 	g_hash_table_remove (details->icon_set, icon->data);
 
@@ -5979,6 +5978,7 @@ nemo_icon_container_add (NemoIconContainer *container,
 
 	/* Put it on both lists. */
 	details->icons = g_list_prepend (details->icons, icon);
+	icon->link = details->icons;
 	details->new_icons = g_list_prepend (details->new_icons, icon);
 
 	g_hash_table_insert (details->icon_set, data, icon);

@@ -570,6 +570,8 @@ put_item_after (GList *link, GList *before)
 		if ((link == parent->item_list_end) && (before == parent->item_list_end->prev))
 			return FALSE;
 
+		GList *prev = link->prev;
+
 		if (link->next)
 			link->next->prev = link->prev;
 
@@ -582,6 +584,9 @@ put_item_after (GList *link, GList *before)
 
 		link->prev = before;
 		link->next = before->next;
+
+		if (link == parent->item_list_end)
+			parent->item_list_end = prev;
 
 		link->prev->next = link;
 
@@ -616,7 +621,7 @@ eel_canvas_item_raise (EelCanvasItem *item, int positions)
 		return;
 
 	parent = EEL_CANVAS_GROUP (item->parent);
-	link = g_list_find (parent->item_list, item);
+	link = item->link;
 	g_assert (link != NULL);
 
 	for (before = link; positions && before; positions--)
@@ -644,7 +649,6 @@ void
 eel_canvas_item_lower (EelCanvasItem *item, int positions)
 {
 	GList *link, *before;
-	EelCanvasGroup *parent;
 
 	g_return_if_fail (EEL_IS_CANVAS_ITEM (item));
 	g_return_if_fail (positions >= 1);
@@ -652,8 +656,7 @@ eel_canvas_item_lower (EelCanvasItem *item, int positions)
 	if (!item->parent || positions == 0)
 		return;
 
-	parent = EEL_CANVAS_GROUP (item->parent);
-	link = g_list_find (parent->item_list, item);
+	link = item->link;
 	g_assert (link != NULL);
 
 	if (link->prev)
@@ -686,7 +689,7 @@ eel_canvas_item_raise_to_top (EelCanvasItem *item)
 		return;
 
 	parent = EEL_CANVAS_GROUP (item->parent);
-	link = g_list_find (parent->item_list, item);
+	link = item->link;
 	g_assert (link != NULL);
 
 	if (put_item_after (link, parent->item_list_end)) {
@@ -705,15 +708,13 @@ void
 eel_canvas_item_lower_to_bottom (EelCanvasItem *item)
 {
 	GList *link;
-	EelCanvasGroup *parent;
 
 	g_return_if_fail (EEL_IS_CANVAS_ITEM (item));
 
 	if (!item->parent)
 		return;
 
-	parent = EEL_CANVAS_GROUP (item->parent);
-	link = g_list_find (parent->item_list, item);
+	link = item->link;
 	g_assert (link != NULL);
 
 	if (put_item_after (link, NULL)) {
@@ -734,9 +735,6 @@ void
 eel_canvas_item_send_behind (EelCanvasItem *item,
 			     EelCanvasItem *behind_item)
 {
-	GList *item_list;
-	int item_position, behind_position;
-
 	g_return_if_fail (EEL_IS_CANVAS_ITEM (item));
 
 	if (behind_item == NULL) {
@@ -747,22 +745,10 @@ eel_canvas_item_send_behind (EelCanvasItem *item,
 	g_return_if_fail (EEL_IS_CANVAS_ITEM (behind_item));
 	g_return_if_fail (item->parent == behind_item->parent);
 
-	item_list = EEL_CANVAS_GROUP (item->parent)->item_list;
+	g_return_if_fail (item != behind_item);
 
-	item_position = g_list_index (item_list, item);
-	g_assert (item_position != -1);
-	behind_position = g_list_index (item_list, behind_item);
-	g_assert (behind_position != -1);
-	g_assert (item_position != behind_position);
-
-	if (item_position == behind_position - 1) {
-		return;
-	}
-
-	if (item_position < behind_position) {
-		eel_canvas_item_raise (item, (behind_position - 1) - item_position);
-	} else {
-		eel_canvas_item_lower (item, item_position - behind_position);
+	if (put_item_after (item->link, behind_item->link->prev)) {
+		redraw_and_repick_if_mapped (item);
 	}
 }
 
@@ -1668,15 +1654,13 @@ group_add (EelCanvasGroup *group, EelCanvasItem *item)
 {
 	g_object_ref_sink (item);
 
-/* FIXME: relatively inefficient way to add to the list, appending to the list causes it to be read from the top each time. 
- 	prepend, followed by a reverse if necessary is the recommended approach.  However as this list append is a number of
-  	levels of call down, correcting it is not as easy as it could be */
-
 	if (!group->item_list) {
 		group->item_list = g_list_append (group->item_list, item);
 		group->item_list_end = group->item_list;
 	} else
 		group->item_list_end = g_list_append (group->item_list_end, item)->next;
+
+	item->link = group->item_list_end;
 
 	if ((item->flags & EEL_CANVAS_ITEM_VISIBLE) &&
 	    (group->item.flags & EEL_CANVAS_ITEM_MAPPED)) {
@@ -1700,33 +1684,32 @@ group_remove (EelCanvasGroup *group, EelCanvasItem *item)
 	g_return_if_fail (EEL_IS_CANVAS_GROUP (group));
 	g_return_if_fail (EEL_IS_CANVAS_ITEM (item));
 
-	for (children = group->item_list; children; children = children->next)
-		if (children->data == item) {
-			if (item->flags & EEL_CANVAS_ITEM_MAPPED) {
-				(* EEL_CANVAS_ITEM_GET_CLASS (item)->unmap) (item);
-			}
+	children = item->link;
+	g_return_if_fail (children != NULL);
 
-			if (item->flags & EEL_CANVAS_ITEM_REALIZED)
-				(* EEL_CANVAS_ITEM_GET_CLASS (item)->unrealize) (item);
+	if (item->flags & EEL_CANVAS_ITEM_MAPPED) {
+		(* EEL_CANVAS_ITEM_GET_CLASS (item)->unmap) (item);
+	}
 
-			if (item->flags & EEL_CANVAS_ITEM_VISIBLE)
-				eel_canvas_queue_resize (item->canvas);
+	if (item->flags & EEL_CANVAS_ITEM_REALIZED)
+		(* EEL_CANVAS_ITEM_GET_CLASS (item)->unrealize) (item);
 
-			/* Unparent the child */
+	if (item->flags & EEL_CANVAS_ITEM_VISIBLE)
+		eel_canvas_queue_resize (item->canvas);
 
-			item->parent = NULL;
-			/* item->canvas = NULL; */
-			g_object_unref (G_OBJECT (item));
+	/* Remove it from the list */
 
-			/* Remove it from the list */
+	if (children == group->item_list_end)
+		group->item_list_end = children->prev;
 
-			if (children == group->item_list_end)
-				group->item_list_end = children->prev;
+	group->item_list = g_list_delete_link (group->item_list, children);
 
-			group->item_list = g_list_remove_link (group->item_list, children);
-			g_list_free (children);
-			break;
-		}
+	/* Unparent the child */
+
+	item->link = NULL;
+	item->parent = NULL;
+	/* item->canvas = NULL; */
+	g_object_unref (G_OBJECT (item));
 }
 
 
