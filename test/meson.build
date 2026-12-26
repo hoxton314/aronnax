@@ -32,3 +32,14 @@ test('Content Search test',
   depends: test_schemas,
   env: test_env,
 )
+
+test('Action test',
+  executable('test-nemo-action',
+    [ 'test-nemo-action.c' ],
+    include_directories: [ rootInclude, ],
+    dependencies: [ gtk, nemo_private ],
+    c_args: nemo_definitions,
+  ),
+  depends: test_schemas,
+  env: test_env,
+)

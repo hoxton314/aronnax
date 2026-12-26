@@ -59,6 +59,8 @@ typedef struct {
     gboolean dbus_satisfied;
     gboolean gsettings_satisfied;
     gboolean escape_underscores;
+    gboolean expanding_command;
+    gchar open_quote;
     gboolean escape_space;
     gboolean show_in_blank_desktop;
     gboolean sidebar_allow;
@@ -1215,10 +1217,57 @@ parent_is_desktop (NemoFile *parent)
     return is_desktop;
 }
 
+/* The quote character that is still open after the first @len bytes of a command
+ * line, the way g_shell_parse_argv() reads it, or 0. */
+static gchar
+get_open_quote (const gchar *command, gsize len)
+{
+    gchar quote = 0;
+    gsize i;
+
+    for (i = 0; i < len; i++) {
+        if (command[i] == '\\' && quote != '\'') {
+            i++;
+        } else if (quote != 0) {
+            if (command[i] == quote)
+                quote = 0;
+        } else if (command[i] == '\'' || command[i] == '"') {
+            quote = command[i];
+        }
+    }
+
+    return quote;
+}
+
+static gchar *
+escape_path (NemoAction *action, const gchar *path)
+{
+    NemoActionPrivate *priv = nemo_action_get_instance_private (action);
+    gchar *ret;
+
+    if (priv->quote_type == QUOTE_TYPE_DOUBLE) {
+        ret = eel_str_escape_double_quoted_content (path);
+    } else if (priv->quote_type == QUOTE_TYPE_SINGLE) {
+        // Replace literal ' with a close ', a \', and an open '
+        ret = eel_str_replace_substring (path, "'", "'\\''");
+    } else {
+        ret = eel_str_escape_shell_characters (path);
+
+        /* In quotes, the backslashes are still there for a nested shell to read. */
+        if (ret != NULL && priv->expanding_command && priv->open_quote == '\'') {
+            gchar *tmp = ret;
+
+            ret = eel_str_replace_substring (tmp, "'", "'\\''");
+            g_free (tmp);
+        }
+    }
+
+    return ret;
+}
+
 static gchar *
 get_path (NemoAction *action, NemoFile *file)
 {
-    NemoActionPrivate *priv = nemo_action_get_instance_private (action);
     gchar *ret, *orig;
     GFile *location;
 
@@ -1231,14 +1280,7 @@ get_path (NemoAction *action, NemoFile *file)
     orig = g_file_get_path (location);
     g_object_unref (location);
 
-    if (priv->quote_type == QUOTE_TYPE_DOUBLE) {
-        ret = eel_str_escape_double_quoted_content (orig);
-    } else if (priv->quote_type == QUOTE_TYPE_SINGLE) {
-        // Replace literal ' with a close ', a \', and an open '
-        ret = eel_str_replace_substring (orig, "'", "'\\''");
-    } else {
-        ret = eel_str_escape_shell_characters (orig);
-    }
+    ret = escape_path (action, orig);
 
     g_free (orig);
 
@@ -1258,6 +1300,45 @@ score_append (NemoAction *action, GString *str, const gchar *c)
     } else {
         return g_string_append (str, c);
     }
+}
+
+/* Append a uri or display name. In a command it stays a single argument, whether or not
+ * the Exec line has quotes around the token. @quoted is for the tokens that Quote= applies to. */
+static GString *
+append_text (NemoAction *action, GString *str, const gchar *text, gboolean quoted)
+{
+    NemoActionPrivate *priv = nemo_action_get_instance_private (action);
+    gchar *escaped;
+    gchar quote;
+
+    if (text == NULL)
+        return str;
+
+    if (!priv->expanding_command)
+        return score_append (action, str, text);
+
+    quote = priv->open_quote;
+
+    if (quoted && (priv->quote_type == QUOTE_TYPE_SINGLE || priv->quote_type == QUOTE_TYPE_DOUBLE)) {
+        gchar added = priv->quote_type == QUOTE_TYPE_SINGLE ? '\'' : '"';
+
+        if (quote == 0)
+            quote = added;
+        else if (quote == added)
+            quote = 0;
+    }
+
+    if (quote == '\'')
+        escaped = eel_str_replace_substring (text, "'", "'\\''");
+    else if (quote == '"')
+        escaped = eel_str_escape_double_quoted_content (text);
+    else
+        escaped = eel_str_escape_shell_characters (text);
+
+    str = g_string_append (str, escaped);
+    g_free (escaped);
+
+    return str;
 }
 
 static GString *
@@ -1300,7 +1381,6 @@ insert_quote (NemoAction *action, GString *str)
 static gchar *
 get_device_path (NemoAction *action, NemoFile *file)
 {
-    NemoActionPrivate *priv = nemo_action_get_instance_private (action);
     GMount *mount = nemo_file_get_mount (file);
 
     g_return_val_if_fail (mount != NULL, NULL);
@@ -1310,14 +1390,7 @@ get_device_path (NemoAction *action, NemoFile *file)
 
     id = g_volume_get_identifier (volume, G_VOLUME_IDENTIFIER_KIND_UNIX_DEVICE);
 
-    if (priv->quote_type == QUOTE_TYPE_DOUBLE) {
-        ret = eel_str_escape_double_quoted_content (id);
-    } else if (priv->quote_type == QUOTE_TYPE_SINGLE) {
-        // Replace literal ' with a close ', a \', and an open '
-        ret = eel_str_replace_substring (id, "'", "'\\''");
-    } else {
-        ret = eel_str_escape_shell_characters (id);
-    }
+    ret = escape_path (action, id);
 
     g_free (id);
 
@@ -1377,7 +1450,7 @@ get_insertion_string (NemoAction *action,
                         uri = nemo_file_get_uri (NEMO_FILE (l->data));
                     }
 
-                    str = score_append (action, str, uri);
+                    str = append_text (action, str, uri, TRUE);
                     g_free (uri);
                     str = insert_quote (action, str);
                     first = FALSE;
@@ -1431,7 +1504,7 @@ default_parent_uri:
                 }
 
                 str = insert_quote (action, str);
-                str = score_append (action, str, uri);
+                str = append_text (action, str, uri, TRUE);
                 str = insert_quote (action, str);
                 g_free (uri);
             }
@@ -1439,7 +1512,7 @@ default_parent_uri:
         case TOKEN_FILE_DISPLAY_NAME:
             if (g_list_length (selection) > 0) {
                 gchar *file_display_name = nemo_file_get_display_name (NEMO_FILE (selection->data));
-                str = score_append (action, str, file_display_name);
+                str = append_text (action, str, file_display_name, FALSE);
                 g_free (file_display_name);
             } else {
                 goto default_parent_display_name;
@@ -1456,7 +1529,7 @@ default_parent_display_name:
                 else
                     parent_display_name = nemo_file_get_display_name (parent);
                 str = insert_quote (action, str);
-                str = score_append (action, str, parent_display_name);
+                str = append_text (action, str, parent_display_name, TRUE);
                 str = insert_quote (action, str);
                 g_free (parent_display_name);
             }
@@ -1481,7 +1554,9 @@ default_parent_display_name:
         case TOKEN_FILE_DISPLAY_NAME_NO_EXT:
             if (g_list_length (selection) > 0) {
                 gchar *file_display_name = nemo_file_get_display_name (NEMO_FILE (selection->data));
-                str = score_append (action, str, eel_filename_strip_extension (file_display_name));
+                gchar *stripped = eel_filename_strip_extension (file_display_name);
+                str = append_text (action, str, stripped, FALSE);
+                g_free (stripped);
                 g_free (file_display_name);
             } else {
                 goto default_parent_path;
@@ -1502,6 +1577,7 @@ expand_action_string (NemoAction *action,
                       GString    *str,
                       GtkWindow  *window)
 {
+    NemoActionPrivate *priv = nemo_action_get_instance_private (action);
     gchar *ptr;
     TokenType token_type;
 
@@ -1509,6 +1585,8 @@ expand_action_string (NemoAction *action,
 
     while (ptr != NULL) {
         gint shift = ptr - str->str;
+
+        priv->open_quote = priv->expanding_command ? get_open_quote (str->str, shift) : 0;
 
         gchar *insertion = get_insertion_string (action, token_type, selection, parent, window);
         str = g_string_erase (str, shift, 2);
@@ -1543,6 +1621,7 @@ nemo_action_activate (NemoAction *action,
     error = NULL;
 
     priv->escape_underscores = FALSE;
+    priv->expanding_command = TRUE;
 
     exec = expand_action_string (action, selection, parent, exec, window);
 
@@ -1638,6 +1717,7 @@ get_final_label (NemoAction *action,
         return NULL;
 
     priv->escape_underscores = TRUE;
+    priv->expanding_command = FALSE;
 
     GString *str = g_string_new (orig_label);
 
@@ -1661,6 +1741,7 @@ get_final_tt (NemoAction *action,
         return NULL;
 
     priv->escape_underscores = FALSE;
+    priv->expanding_command = FALSE;
 
     GString *str = g_string_new (orig_tt);
 
@@ -1727,6 +1808,7 @@ check_exec_condition (NemoAction  *action,
     error = NULL;
 
     priv->escape_underscores = FALSE;
+    priv->expanding_command = TRUE;
 
     exec = expand_action_string (action, selection, parent, exec, window);
 
