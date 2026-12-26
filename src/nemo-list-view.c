@@ -129,6 +129,13 @@ struct NemoListViewDetails {
     gint current_selection_count;
 
     gboolean overlay_scrolling;
+
+    guint column_widths_id;
+    gboolean setting_column_width;
+    gboolean revalidate_rows;
+    gboolean stay_at_top;
+    PangoFontDescription *measured_font;
+    gdouble measured_resolution;
 };
 
 struct SelectionForeachData {
@@ -151,6 +158,11 @@ struct SelectionForeachData {
 
 #define INITIAL_UPDATE_VISIBLE_DELAY 300
 #define NORMAL_UPDATE_VISIBLE_DELAY 50
+
+/* Rows of a folder that are measured to size the columns when it has loaded.
+ * Longer values elsewhere widen their column when they are scrolled to. */
+#define COLUMN_WIDTH_SAMPLE_ROWS 500
+#define COLUMN_WIDTHS_DELAY 100
 
 static GdkCursor *              hand_cursor = NULL;
 
@@ -187,6 +199,10 @@ static void   set_columns_settings_from_metadata_and_preferences (NemoListView *
 static void   queue_update_visible_icons (NemoListView *view, gint delay);
 static NemoZoomLevel nemo_list_view_get_zoom_level (NemoView *view);
 static void   prioritize_visible_files (NemoListView *view);
+static void   activate_selected_items (NemoListView *view);
+static void   queue_update_column_widths (NemoListView *view);
+static void   update_column_widths (NemoListView *view);
+static gboolean have_measured_widths (NemoListView *view);
 
 G_DEFINE_TYPE (NemoListView, nemo_list_view, NEMO_TYPE_VIEW);
 
@@ -360,20 +376,44 @@ preview_selected_items (NemoListView *view)
 	}
 }
 
+static gboolean
+rename_in_progress (NemoListView *view)
+{
+	return view->details->renaming_file != NULL && !view->details->rename_done;
+}
+
+static void
+forget_renaming_file (NemoListView *view)
+{
+	g_clear_pointer (&view->details->renaming_file, nemo_file_unref);
+}
+
+static gboolean
+activate_after_rename_callback (gpointer data)
+{
+	NemoListView *view = data;
+
+	if (rename_in_progress (view)) {
+		return G_SOURCE_CONTINUE;
+	}
+
+	view->details->renaming_file_activate_timeout = 0;
+	activate_selected_items (view);
+
+	return G_SOURCE_REMOVE;
+}
+
 static void
 activate_selected_items (NemoListView *view)
 {
 	GList *file_list;
 
-	file_list = nemo_list_view_get_selection (NEMO_VIEW (view));
-
-
-	if (view->details->renaming_file) {
+	if (rename_in_progress (view)) {
 		/* We're currently renaming a file, wait until the rename is
 		   finished, or the activation uri will be wrong */
 		if (view->details->renaming_file_activate_timeout == 0) {
 			view->details->renaming_file_activate_timeout =
-				g_timeout_add (WAIT_FOR_RENAME_ON_ACTIVATE, (GSourceFunc) activate_selected_items, view);
+				g_timeout_add (WAIT_FOR_RENAME_ON_ACTIVATE, activate_after_rename_callback, view);
 		}
 		return;
 	}
@@ -383,6 +423,7 @@ activate_selected_items (NemoListView *view)
 		view->details->renaming_file_activate_timeout = 0;
 	}
 
+	file_list = nemo_list_view_get_selection (NEMO_VIEW (view));
 	nemo_view_activate_files (NEMO_VIEW (view),
 				      file_list,
 				      0, TRUE);
@@ -1211,11 +1252,16 @@ button_press_callback (GtkWidget *widget, GdkEventButton *event, gpointer callba
 					GList *l;
 
 					call_parent = FALSE;
+
+					/* Reselecting the rows is one change, not one per row */
+					g_signal_handlers_block_by_func (selection, list_selection_changed_callback, view);
+
 					if ((event->state & GDK_SHIFT_MASK) != 0) {
 						GtkTreePath *cursor;
 						gtk_tree_view_get_cursor (tree_view, &cursor, NULL);
 						if (cursor != NULL) {
 							gtk_tree_selection_select_range (selection, cursor, path);
+							gtk_tree_path_free (cursor);
 						} else {
 							gtk_tree_selection_select_path (selection, path);
 						}
@@ -1236,6 +1282,9 @@ button_press_callback (GtkWidget *widget, GdkEventButton *event, gpointer callba
 						gtk_tree_path_free (p);
 					}
 					g_list_free (selected_rows);
+
+					g_signal_handlers_unblock_by_func (selection, list_selection_changed_callback, view);
+					nemo_view_notify_selection_changed (NEMO_VIEW (view));
 				} else {
 					view->details->ignore_button_release = on_expander;
 				}
@@ -1709,6 +1758,9 @@ sort_column_changed_callback (GtkTreeSortable *sortable,
 	nemo_list_view_reveal_selection (NEMO_VIEW (view));
 
 	view->details->last_sort_attr = sort_attr;
+
+	/* Room for the sort indicator */
+	queue_update_column_widths (view);
 }
 
 static void
@@ -1745,6 +1797,12 @@ cell_renderer_editing_canceled (GtkCellRendererText *cell,
 {
     view->details->editable_widget = NULL;
 	nemo_view_set_is_renaming (NEMO_VIEW (view), FALSE);
+
+	/* Or the next click on the row would start editing it */
+	g_object_set (G_OBJECT (view->details->file_name_cell),
+		      "editable", FALSE,
+		      NULL);
+
 	nemo_view_unfreeze_updates (NEMO_VIEW (view));
 }
 
@@ -1786,6 +1844,7 @@ cell_renderer_edited (GtkCellRendererText *cell,
 
 	/* Only rename if name actually changed */
 	if (strcmp (new_text, view->details->original_name) != 0) {
+		forget_renaming_file (view);
 		view->details->renaming_file = nemo_file_ref (file);
 		view->details->rename_done = FALSE;
 		nemo_rename_file (file, new_text, nemo_list_view_rename_callback, g_object_ref (view));
@@ -2232,6 +2291,10 @@ apply_columns_settings (NemoListView *list_view,
     }
 
     g_list_free (view_columns);
+
+    if (have_measured_widths (list_view)) {
+        update_column_widths (list_view);
+    }
 }
 
 static void
@@ -2327,6 +2390,268 @@ focus_in_event_callback (GtkWidget *widget, GdkEventFocus *event, gpointer user_
 	return FALSE;
 }
 
+/* The tree view runs in fixed height mode, or it would measure every row of
+ * the folder with Pango. That mode doesn't size columns to their contents, so
+ * it's done here, from the rows that can be seen and a sample of the others. */
+
+static gboolean
+column_has_user_width (GtkTreeViewColumn *column)
+{
+    return g_object_get_data (G_OBJECT (column), "user-width") != NULL;
+}
+
+static void
+measure_row (NemoListView *view,
+             GtkTreeIter  *iter)
+{
+    GList *columns, *l;
+
+    columns = gtk_tree_view_get_columns (view->details->tree_view);
+
+    for (l = columns; l != NULL; l = l->next) {
+        GtkTreeViewColumn *column = l->data;
+        GtkCellArea *area;
+        GtkCellAreaContext *context;
+
+        if (!gtk_tree_view_column_get_visible (column) || column_has_user_width (column)) {
+            continue;
+        }
+
+        area = gtk_cell_layout_get_area (GTK_CELL_LAYOUT (column));
+        context = g_object_get_data (G_OBJECT (column), "width-context");
+
+        if (context == NULL) {
+            context = gtk_cell_area_create_context (area);
+            g_object_set_data_full (G_OBJECT (column), "width-context", context, g_object_unref);
+        } else if (column == view->details->file_name_column) {
+            /* Ellipsized, so it asks for the same width in every row */
+            continue;
+        }
+
+        gtk_tree_view_column_cell_set_cell_data (column, GTK_TREE_MODEL (view->details->model),
+                                                 iter, FALSE, FALSE);
+        gtk_cell_area_get_preferred_width (area, context, GTK_WIDGET (view->details->tree_view),
+                                           NULL, NULL);
+    }
+
+    g_list_free (columns);
+}
+
+static void
+measure_visible_rows (NemoListView *view)
+{
+    GtkTreeModel *model = GTK_TREE_MODEL (view->details->model);
+    GtkTreePath *path, *end;
+    GtkTreeIter iter;
+
+    if (!gtk_tree_view_get_visible_range (view->details->tree_view, &path, &end)) {
+        return;
+    }
+
+    while (gtk_tree_path_compare (path, end) <= 0) {
+        if (gtk_tree_model_get_iter (model, &iter, path)) {
+            measure_row (view, &iter);
+
+            if (gtk_tree_view_row_expanded (view->details->tree_view, path)) {
+                gtk_tree_path_down (path);
+            } else {
+                gtk_tree_path_next (path);
+            }
+        } else if (gtk_tree_path_get_depth (path) > 1) {
+            /* Past the last child */
+            gtk_tree_path_up (path);
+            gtk_tree_path_next (path);
+        } else {
+            break;
+        }
+    }
+
+    gtk_tree_path_free (path);
+    gtk_tree_path_free (end);
+}
+
+static void
+measure_sample_rows (NemoListView *view)
+{
+    GtkTreeModel *model = GTK_TREE_MODEL (view->details->model);
+    GtkTreeIter iter;
+    gint i, n_rows, n_samples;
+
+    n_rows = nemo_list_model_get_length (view->details->model);
+    n_samples = MIN (n_rows, COLUMN_WIDTH_SAMPLE_ROWS);
+
+    for (i = 0; i < n_samples; i++) {
+        if (gtk_tree_model_iter_nth_child (model, &iter, NULL, (gint64) i * n_rows / n_samples)) {
+            measure_row (view, &iter);
+        }
+    }
+}
+
+/* Has the tree view work out the height of its rows again. In fixed height
+ * mode that's also what it takes for the name column to give up or take the
+ * space when the width of another column changes. */
+static void
+revalidate_rows (NemoListView *view)
+{
+    g_signal_emit_by_name (view->details->tree_view, "style-updated");
+}
+
+static void
+apply_measured_widths (NemoListView *view)
+{
+    GList *columns, *l;
+    gint separator;
+    gboolean changed = view->details->revalidate_rows;
+
+    gtk_widget_style_get (GTK_WIDGET (view->details->tree_view),
+                          "horizontal-separator", &separator,
+                          NULL);
+
+    view->details->setting_column_width = TRUE;
+    columns = gtk_tree_view_get_columns (view->details->tree_view);
+
+    for (l = columns; l != NULL; l = l->next) {
+        GtkTreeViewColumn *column = l->data;
+        GtkCellAreaContext *context = g_object_get_data (G_OBJECT (column), "width-context");
+        gint width, header_width;
+
+        if (context == NULL || !gtk_tree_view_column_get_visible (column) || column_has_user_width (column)) {
+            continue;
+        }
+
+        gtk_cell_area_context_get_preferred_width (context, &width, NULL);
+        gtk_widget_get_preferred_width (gtk_tree_view_column_get_button (column), &header_width, NULL);
+        width = MAX (width + separator, header_width);
+
+        if (width != gtk_tree_view_column_get_fixed_width (column)) {
+            gtk_tree_view_column_set_fixed_width (column, width);
+            changed = TRUE;
+        }
+    }
+
+    g_list_free (columns);
+    view->details->setting_column_width = FALSE;
+
+    if (changed) {
+        view->details->revalidate_rows = FALSE;
+        revalidate_rows (view);
+    }
+}
+
+static void
+update_column_widths (NemoListView *view)
+{
+    g_clear_handle_id (&view->details->column_widths_id, g_source_remove);
+
+    measure_visible_rows (view);
+    measure_sample_rows (view);
+    apply_measured_widths (view);
+}
+
+static gboolean
+update_column_widths_cb (gpointer user_data)
+{
+    NemoListView *view = NEMO_LIST_VIEW (user_data);
+
+    view->details->column_widths_id = 0;
+    measure_visible_rows (view);
+    apply_measured_widths (view);
+
+    return G_SOURCE_REMOVE;
+}
+
+static void
+queue_update_column_widths (NemoListView *view)
+{
+    if (view->details->column_widths_id == 0) {
+        view->details->column_widths_id = g_timeout_add (COLUMN_WIDTHS_DELAY, update_column_widths_cb, view);
+    }
+}
+
+static void
+forget_measured_widths (NemoListView *view)
+{
+    GHashTableIter iter;
+    gpointer column;
+
+    g_hash_table_iter_init (&iter, view->details->columns);
+    while (g_hash_table_iter_next (&iter, NULL, &column)) {
+        g_object_set_data (column, "width-context", NULL);
+    }
+}
+
+static gboolean
+have_measured_widths (NemoListView *view)
+{
+    return g_object_get_data (G_OBJECT (view->details->file_name_column), "width-context") != NULL;
+}
+
+/* Someone else set the width: the user dragged the edge of the header, or
+ * double-clicked it (-1) to have the column sized to its contents again. */
+static void
+column_fixed_width_changed_callback (GtkTreeViewColumn *column,
+                                     GParamSpec        *pspec,
+                                     NemoListView      *view)
+{
+    gboolean user_width;
+
+    if (view->details->setting_column_width) {
+        return;
+    }
+
+    user_width = gtk_tree_view_column_get_fixed_width (column) != -1;
+    g_object_set_data (G_OBJECT (column), "user-width", GINT_TO_POINTER (user_width));
+
+    if (user_width) {
+        /* Not now: the column would move away from under the pointer */
+        view->details->revalidate_rows = TRUE;
+    } else {
+        queue_update_column_widths (view);
+    }
+}
+
+/* For when the cells changed in a way that affects their size */
+static void
+remeasure_rows_and_columns (NemoListView *view)
+{
+    if (!gtk_tree_view_get_fixed_height_mode (view->details->tree_view)) {
+        /* Still being set up */
+        return;
+    }
+
+    revalidate_rows (view);
+
+    if (have_measured_widths (view)) {
+        forget_measured_widths (view);
+        update_column_widths (view);
+    }
+}
+
+static void
+tree_view_style_updated_callback (GtkWidget    *widget,
+                                  NemoListView *view)
+{
+    PangoContext *context = gtk_widget_get_pango_context (widget);
+    const PangoFontDescription *font = pango_context_get_font_description (context);
+    gdouble resolution = pango_cairo_context_get_resolution (context);
+
+    /* Also happens whenever the window gains or loses focus */
+    if (view->details->measured_font != NULL &&
+        pango_font_description_equal (view->details->measured_font, font) &&
+        view->details->measured_resolution == resolution) {
+        return;
+    }
+
+    g_clear_pointer (&view->details->measured_font, pango_font_description_free);
+    view->details->measured_font = pango_font_description_copy (font);
+    view->details->measured_resolution = resolution;
+
+    if (have_measured_widths (view)) {
+        forget_measured_widths (view);
+        queue_update_column_widths (view);
+    }
+}
+
 static void
 prioritize_visible_files (NemoListView *view)
 {
@@ -2373,7 +2698,9 @@ prioritize_visible_files (NemoListView *view)
                                 NEMO_LIST_MODEL_FILE_COLUMN, &file, -1);
 
             /* We'll catch some files twice, so filter them out */
-            if (file != NULL && file != last_file) {
+            /* Those that were visible before have loaded their attributes, at most
+             * their thumbnail is still being made */
+            if (file != NULL && file != last_file && (!shown || nemo_file_is_thumbnailing (file))) {
                 last_file = file;
 
                 if (nemo_file_get_load_deferred_attrs (file) == NEMO_FILE_LOAD_DEFERRED_ATTRS_NO) {
@@ -2401,6 +2728,7 @@ static gboolean
 update_visible_icons_cb (NemoListView *view)
 {
     prioritize_visible_files (view);
+    queue_update_column_widths (view);
 
     view->details->update_visible_icons_id = 0;
     return G_SOURCE_REMOVE;
@@ -2546,6 +2874,7 @@ update_date_fonts (NemoListView *view)
     }
 
     gtk_widget_queue_draw (GTK_WIDGET (view->details->tree_view));
+    remeasure_rows_and_columns (view);
 
     g_list_free (combined);
     g_free (font_name);
@@ -2818,6 +3147,17 @@ create_and_set_up_tree_view (NemoListView *view)
     g_signal_connect_swapped (nemo_preferences, "changed::" NEMO_PREFERENCES_DATE_FONT_CHOICE, G_CALLBACK (update_date_fonts), view);
     g_signal_connect_swapped (gnome_interface_preferences, "changed::" NEMO_PREFERENCES_MONO_FONT_NAME, G_CALLBACK (update_date_fonts), view);
 	nemo_column_list_free (nemo_columns);
+
+	nemo_columns = gtk_tree_view_get_columns (view->details->tree_view);
+	for (l = nemo_columns; l != NULL; l = l->next) {
+		gtk_tree_view_column_set_sizing (l->data, GTK_TREE_VIEW_COLUMN_FIXED);
+		g_signal_connect_object (l->data, "notify::fixed-width",
+					 G_CALLBACK (column_fixed_width_changed_callback), view, 0);
+	}
+	g_list_free (nemo_columns);
+	gtk_tree_view_set_fixed_height_mode (view->details->tree_view, TRUE);
+	g_signal_connect_object (view->details->tree_view, "style-updated",
+				 G_CALLBACK (tree_view_style_updated_callback), view, 0);
 
 	default_visible_columns = g_settings_get_strv (nemo_list_view_preferences,
 						       NEMO_PREFERENCES_LIST_VIEW_DEFAULT_VISIBLE_COLUMNS);
@@ -3132,11 +3472,13 @@ nemo_list_view_begin_loading (NemoView *view)
     gtk_widget_set_margin_bottom (GTK_WIDGET (list_view->details->tree_view), 0);
 
     set_ok_to_load_deferred_attrs (list_view, FALSE);
+    forget_measured_widths (list_view);
 
     nemo_list_model_set_view_directory (list_view->details->model, nemo_view_get_model (view));
 
     AtkObject *atk = gtk_widget_get_accessible (GTK_WIDGET (NEMO_LIST_VIEW (view)->details->tree_view));
 
+    g_signal_handlers_disconnect_by_func (atk, columns_reordered_callback, view);
     g_signal_connect_object (atk, "column-reordered",
                              G_CALLBACK (columns_reordered_callback), view, 0);
 }
@@ -3178,6 +3520,8 @@ nemo_list_view_clear (NemoView *view)
 
 	if (list_view->details->model != NULL) {
 		stop_cell_editing (list_view);
+		/* No change event will arrive here for a file that's left behind */
+		forget_renaming_file (list_view);
 		nemo_list_model_clear (list_view->details->model);
 	}
 
@@ -3202,8 +3546,7 @@ nemo_list_view_rename_callback (NemoFile *file,
 			 * We won't get a change event for the rename, so otherwise
 			 * it would stay around forever.
 			 */
-			nemo_file_unref (view->details->renaming_file);
-			view->details->renaming_file = NULL;
+			forget_renaming_file (view);
 		}
 	}
 
@@ -3220,7 +3563,13 @@ nemo_list_view_file_changed (NemoView *view, NemoFile *file, NemoDirectory *dire
 
 	listview = NEMO_LIST_VIEW (view);
 
-	nemo_list_model_file_changed (listview->details->model, file, directory);
+	if (nemo_file_is_added (file) &&
+	    !nemo_list_model_get_tree_iter_from_file (listview->details->model, file, directory, &iter)) {
+		/* It used to have a name we don't show */
+		nemo_list_view_add_file (view, file, directory);
+	} else {
+		nemo_list_model_file_changed (listview->details->model, file, directory);
+	}
 
 	if (listview->details->renaming_file != NULL &&
 	    file == listview->details->renaming_file &&
@@ -3237,8 +3586,7 @@ nemo_list_view_file_changed (NemoView *view, NemoFile *file, NemoDirectory *dire
 			gtk_tree_path_free (file_path);
 		}
 
-		nemo_file_unref (listview->details->renaming_file);
-		listview->details->renaming_file = NULL;
+		forget_renaming_file (listview);
 	}
 }
 
@@ -3490,12 +3838,12 @@ nemo_list_view_get_selection_for_file_transfer_foreach_func (GtkTreeModel *model
 		while (gtk_tree_model_iter_parent (model, &parent, &child)) {
 			if (gtk_tree_selection_iter_is_selected (selection_data->selection,
 								 &parent)) {
+				nemo_file_unref (file);
 				return;
 			}
 			child = parent;
 		}
 
-		nemo_file_ref (file);
 		selection_data->list = g_list_prepend (selection_data->list, file);
 	}
 }
@@ -3533,11 +3881,39 @@ nemo_list_view_is_empty (NemoView *view)
 }
 
 static void
+nemo_list_view_begin_file_changes (NemoView *view)
+{
+	NemoListView *list_view;
+	GtkAdjustment *vadjustment;
+
+	list_view = NEMO_LIST_VIEW (view);
+	vadjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (list_view->details->tree_view));
+
+	nemo_list_model_begin_changes (list_view->details->model);
+
+	list_view->details->stay_at_top =
+		nemo_view_get_loading (view) &&
+		gtk_adjustment_get_value (vadjustment) <= gtk_adjustment_get_lower (vadjustment);
+}
+
+static void
 nemo_list_view_end_file_changes (NemoView *view)
 {
 	NemoListView *list_view;
 
 	list_view = NEMO_LIST_VIEW (view);
+
+	nemo_list_model_end_changes (list_view->details->model);
+
+	/* The tree view keeps showing the same rows when others are added
+	 * above them. While loading that would scroll down a view nobody has
+	 * scrolled yet. */
+	if (list_view->details->stay_at_top && !nemo_list_model_is_empty (list_view->details->model)) {
+		GtkTreePath *path = gtk_tree_path_new_first ();
+
+		gtk_tree_view_scroll_to_cell (list_view->details->tree_view, path, NULL, TRUE, 0.0, 0.0);
+		gtk_tree_path_free (path);
+	}
 
 	if (list_view->details->new_selection_path) {
 		gtk_tree_view_set_cursor (list_view->details->tree_view,
@@ -3545,6 +3921,12 @@ nemo_list_view_end_file_changes (NemoView *view)
 					  NULL, FALSE);
 		gtk_tree_path_free (list_view->details->new_selection_path);
 		list_view->details->new_selection_path = NULL;
+	}
+
+	if (!have_measured_widths (list_view)) {
+		update_column_widths (list_view);
+	} else {
+		queue_update_column_widths (list_view);
 	}
 }
 
@@ -3564,6 +3946,12 @@ nemo_list_view_remove_file (NemoView *view, NemoFile *file, NemoDirectory *direc
 	row_reference = NULL;
 	list_view = NEMO_LIST_VIEW (view);
 	tree_model = GTK_TREE_MODEL(list_view->details->model);
+
+	/* The new name can be one we don't show, so the rename may end in a
+	 * removal instead of a change. */
+	if (file == list_view->details->renaming_file) {
+		forget_renaming_file (list_view);
+	}
 
 	if (nemo_list_model_get_tree_iter_from_file (list_view->details->model, file, directory, &iter)) {
 		selection = gtk_tree_view_get_selection (list_view->details->tree_view);
@@ -3668,7 +4056,7 @@ nemo_list_view_invert_selection (NemoView *view)
 		g_list_free_full (iters, g_free);
 	}
 
-	g_list_free (selection);
+	nemo_file_list_free (selection);
 
 	g_signal_handlers_unblock_by_func (tree_selection, list_selection_changed_callback, view);
 	nemo_view_notify_selection_changed (view);
@@ -3876,8 +4264,7 @@ nemo_list_view_set_zoom_level (NemoListView *view,
 
 	nemo_view_update_menus (NEMO_VIEW (view));
 
-	/* FIXME: https://bugzilla.gnome.org/show_bug.cgi?id=641518 */
-	gtk_tree_view_columns_autosize (view->details->tree_view);
+	remeasure_rows_and_columns (view);
 }
 
 static void
@@ -4168,9 +4555,11 @@ nemo_list_view_dispose (GObject *object)
 
     g_signal_handlers_disconnect_by_func (gtk_settings_get_default (), update_date_fonts, list_view);
     g_signal_handlers_disconnect_by_func (nemo_preferences, update_date_fonts, list_view);
+    g_signal_handlers_disconnect_by_func (gnome_interface_preferences, update_date_fonts, list_view);
 
 	if (list_view->details->model) {
 		stop_cell_editing (list_view);
+		forget_renaming_file (list_view);
 		g_object_unref (list_view->details->model);
 		list_view->details->model = NULL;
 	}
@@ -4189,6 +4578,8 @@ nemo_list_view_dispose (GObject *object)
         g_source_remove (list_view->details->update_visible_icons_id);
         list_view->details->update_visible_icons_id = 0;
     }
+
+    g_clear_handle_id (&list_view->details->column_widths_id, g_source_remove);
 
 	if (list_view->details->clipboard_handler_id != 0) {
 		g_signal_handler_disconnect (nemo_clipboard_monitor_get (),
@@ -4219,6 +4610,7 @@ nemo_list_view_finalize (GObject *object)
 		gtk_tree_path_free (list_view->details->new_selection_path);
 	}
 
+	g_clear_pointer (&list_view->details->measured_font, pango_font_description_free);
 	g_list_free (list_view->details->cells);
 	g_hash_table_destroy (list_view->details->columns);
 
@@ -4353,7 +4745,13 @@ nemo_list_view_end_loading (NemoView *view,
 	NemoClipboardMonitor *monitor;
 	NemoClipboardInfo *info;
 
+    /* Also called when the view is destroyed while loading, after dispose */
+    if (NEMO_LIST_VIEW (view)->details->model == NULL) {
+        return;
+    }
+
     set_ok_to_load_deferred_attrs (NEMO_LIST_VIEW (view), TRUE);
+    update_column_widths (NEMO_LIST_VIEW (view));
 
 	monitor = nemo_clipboard_monitor_get ();
 	info = nemo_clipboard_monitor_get_clipboard_info (monitor);
@@ -4432,6 +4830,7 @@ nemo_list_view_class_init (NemoListViewClass *class)
 	nemo_view_class->start_renaming_file = nemo_list_view_start_renaming_file;
 	nemo_view_class->get_zoom_level = nemo_list_view_get_zoom_level;
 	nemo_view_class->zoom_to_level = nemo_list_view_zoom_to_level;
+	nemo_view_class->begin_file_changes = nemo_list_view_begin_file_changes;
 	nemo_view_class->end_file_changes = nemo_list_view_end_file_changes;
 	nemo_view_class->using_manual_layout = nemo_list_view_using_manual_layout;
 	nemo_view_class->get_view_id = nemo_list_view_get_id;

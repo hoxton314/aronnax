@@ -80,6 +80,8 @@ gboolean nemo_list_model_add_file                          (NemoListModel       
 void     nemo_list_model_file_changed                      (NemoListModel          *model,
 								NemoFile         *file,
 								NemoDirectory    *directory);
+void     nemo_list_model_begin_changes                    (NemoListModel          *model);
+void     nemo_list_model_end_changes                      (NemoListModel          *model);
 gboolean nemo_list_model_is_empty                          (NemoListModel          *model);
 guint    nemo_list_model_get_length                        (NemoListModel          *model);
 void     nemo_list_model_remove_file                       (NemoListModel          *model,

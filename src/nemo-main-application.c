@@ -25,6 +25,7 @@
 #include <config.h>
 
 #include "nemo-main-application.h"
+#include "aronnax-picker.h"
 #include "aronnax-portal.h"
 
 #if ENABLE_EMPTY_VIEW
@@ -328,7 +329,9 @@ mount_removed_callback (GVolumeMonitor *monitor,
 		slot = node->data;
 
 		if (slot != force_no_close_slot) {
-            if (g_settings_get_boolean (nemo_preferences, NEMO_PREFERENCES_CLOSE_DEVICE_VIEW_ON_EJECT))
+            /* Closing a picker's last tab would cancel the app's request. */
+            if (g_settings_get_boolean (nemo_preferences, NEMO_PREFERENCES_CLOSE_DEVICE_VIEW_ON_EJECT) &&
+                !aronnax_picker_is_picker_window (GTK_WINDOW (nemo_window_slot_get_window (slot))))
                 nemo_window_pane_close_slot (slot->pane, slot);
             else
                 nemo_window_slot_go_home (slot, FALSE);
@@ -432,7 +435,7 @@ open_tabs_in_existing_window (NemoMainApplication *application,
 
     list_copy = g_list_copy (gtk_application_get_windows (GTK_APPLICATION (&application->parent)));
     for (l = list_copy; l != NULL; l = l->next) {
-        if (NEMO_IS_WINDOW (l->data)) {
+        if (NEMO_IS_WINDOW (l->data) && !aronnax_picker_is_picker_window (l->data)) {
             NemoWindow *window;
 
             window = NEMO_WINDOW (l->data);
@@ -571,7 +574,8 @@ find_existing_slot_for_location (NemoApplication *application,
 		NemoWindow *window;
 		GList *p;
 
-		if (!NEMO_IS_WINDOW (l->data)) {
+		/* "Show in folder" must not take over another app's file picker. */
+		if (!NEMO_IS_WINDOW (l->data) || aronnax_picker_is_picker_window (l->data)) {
 			continue;
 		}
 
@@ -693,6 +697,11 @@ nemo_main_application_show_items (NemoApplication *application,
 				}
 			}
 
+			/* On Wayland this is the token that allows us to take the focus */
+			if (startup_id != NULL && startup_id[0] != '\0') {
+				gtk_window_set_startup_id (GTK_WINDOW (window), startup_id);
+			}
+
 			present_window (window);
 		} else {
 			NemoWindow *window;
@@ -728,14 +737,13 @@ nemo_main_application_open (GApplication *app,
 	gboolean open_in_existing_window = strcmp (options, "EXISTING_WINDOW") == 0;
 	gboolean default_no_args = FALSE;
 	gboolean select_mode = FALSE;
-	const char splitter = '=';
 
 	g_debug ("Open called on the GApplication instance; %d files", n_files);
 
 	if (!open_in_existing_window) {
 		/* Check if local command line passed --geometry, --tabs or --select */
 		if (strlen (options) > 0) {
-			gchar** split_options = g_strsplit (options, &splitter, 2);
+			gchar** split_options = g_strsplit (options, "=", 2);
 			if (strcmp (split_options[0], "SELECT") == 0) {
 				select_mode = TRUE;
 			} else if (g_str_has_prefix (split_options[0], "DEFAULT")) {
@@ -746,7 +754,10 @@ nemo_main_application_open (GApplication *app,
 			} else if (strcmp (split_options[0], "NULL") != 0) {
 				geometry = g_strdup (split_options[0]);
 			}
-			sscanf (split_options[1], "%d", &open_in_tabs);
+			/* The hint can come from any D-Bus client */
+			if (split_options[1] != NULL) {
+				open_in_tabs = g_ascii_strtoll (split_options[1], NULL, 10) != 0;
+			}
 			g_strfreev (split_options);
 		}
 	}
@@ -887,7 +898,7 @@ nemo_main_application_local_command_line (GApplication *application,
 		  "Show the version of the program.", NULL },
 		{ "geometry", 'g', 0, G_OPTION_ARG_STRING, &self->priv->geometry,
 		  "Create the initial window with the given geometry. "
-             "Examples: nemo --geometry=+100+100, nemo --geometry=600x400, nemo --geometry=600x400+100+100.", "GEOMETRY" },
+             "Examples: " NEMO_APP_NAME " --geometry=+100+100, " NEMO_APP_NAME " --geometry=600x400, " NEMO_APP_NAME " --geometry=600x400+100+100.", "GEOMETRY" },
 		{ "no-default-window", 'n', 0, G_OPTION_ARG_NONE, &no_default_window,
 		  "Only create windows for explicitly specified URIs.", NULL },
         { "no-desktop", '\0', 0, G_OPTION_ARG_NONE, &no_desktop_ignored,
@@ -901,9 +912,9 @@ nemo_main_application_local_command_line (GApplication *application,
 		{ "fix-cache", '\0', 0, G_OPTION_ARG_NONE, &fix_cache,
 		  "Repair the user thumbnail cache - this can be useful if you're having trouble with file thumbnails.  Must be run as root", NULL },
         { "debug", 0, 0, G_OPTION_ARG_NONE, &debug,
-          "Enable debugging code.  Example usage: 'NEMO_DEBUG=Actions,Window nemo --debug'.  Use NEMO_DEBUG=help for more topics.", NULL },
+          "Enable debugging code.  Example usage: 'NEMO_DEBUG=Actions,Window " NEMO_APP_NAME " --debug'.  Use NEMO_DEBUG=help for more topics.", NULL },
 		{ "quit", 'q', 0, G_OPTION_ARG_NONE, &kill_shell, 
-		  "Quit Nemo.", NULL },
+		  "Quit Aronnax.", NULL },
 		{ G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_STRING_ARRAY, &remaining, NULL,  "[URI...]" },
 
 		{ NULL }
@@ -917,10 +928,13 @@ nemo_main_application_local_command_line (GApplication *application,
 
 	context = g_option_context_new (("\n\nBrowse the file system with the file manager"));
 	g_option_context_add_main_entries (context, options, NULL);
-	g_option_context_add_group (context, gtk_get_option_group (TRUE));
-
 	argv = *arguments;
 	argc = g_strv_length (argv);
+
+	/* This group opens the display, which root may not have access to (e.g. on Wayland,
+	 * when it was started by pkexec). Fixing the cache doesn't need it. */
+	g_option_context_add_group (context,
+				    gtk_get_option_group (!g_strv_contains ((const gchar * const *) argv, "--fix-cache")));
 
 	if (!g_option_context_parse (context, &argc, &argv, &error)) {
 		g_printerr ("Could not parse arguments: %s\n", error->message);
@@ -931,13 +945,13 @@ nemo_main_application_local_command_line (GApplication *application,
 	}
 
 	if (version) {
-		g_print ("nemo " VERSION "\n");
+		g_print (NEMO_APP_NAME " " VERSION "\n");
 		goto out;
 	}
 
     if (debug) {
 #if (GLIB_CHECK_VERSION(2,80,0))
-        const gchar* const domains[] = { "Nemo", NULL };
+        const gchar* const domains[] = { G_LOG_DOMAIN, NULL };
         g_log_writer_default_set_debug_domains (domains);
 #else
         g_setenv ("G_MESSAGES_DEBUG", "all", TRUE);

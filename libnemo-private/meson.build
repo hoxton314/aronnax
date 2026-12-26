@@ -133,3 +133,6 @@ nemo_private = declare_dependency(
 install_data('org.aronnax.gschema.xml',
     install_dir: join_paths(get_option('datadir'), 'glib-2.0', 'schemas')
 )
+
+# For running the tests without installing
+test_schemas = gnome.compile_schemas()

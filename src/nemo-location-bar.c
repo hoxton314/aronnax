@@ -318,7 +318,13 @@ editable_changed_callback (GtkEntry *entry,
 static void
 nemo_location_bar_cancel (NemoLocationBar *bar)
 {
-    nemo_location_bar_set_location (bar, bar->details->last_location);
+    /* A window that is still loading its first folder has no location yet. */
+    if (bar->details->last_location != NULL) {
+        nemo_location_bar_set_location (bar, bar->details->last_location);
+    } else {
+        gtk_entry_set_text (GTK_ENTRY (bar->details->entry), "");
+    }
+
     nemo_entry_select_all (bar->details->entry);
 }
 

@@ -88,6 +88,46 @@ nemo_launch_application (GAppInfo *application,
 	g_list_free_full (uris, g_free);
 }
 
+/**
+ * nemo_report_launch_error:
+ *
+ * Tell the user why a program did not start.
+ *
+ * @error: (transfer full): The error, or NULL to do nothing.
+ * @parent_window: A window to use as the parent for the dialog, or NULL.
+ */
+void
+nemo_report_launch_error (GError    *error,
+			      GtkWindow *parent_window)
+{
+	if (error == NULL) {
+		return;
+	}
+
+	eel_show_error_dialog (_("There was an error launching the application."),
+			       error->message,
+			       parent_window);
+	g_error_free (error);
+}
+
+/**
+ * nemo_quote_for_command:
+ *
+ * Quote a literal argument, or the path of a program, for a command line passed
+ * to nemo_launch_application_from_command() and the like. It is parsed as the
+ * Exec key of a desktop file, where a lone percent sign starts a field code.
+ *
+ * @argument: The argument to quote.
+ */
+char *
+nemo_quote_for_command (const char *argument)
+{
+	g_autofree char *quoted = g_shell_quote (argument);
+	g_auto(GStrv) parts = g_strsplit (quoted, "%", -1);
+
+	return g_strjoinv ("%%", parts);
+}
+
 static void
 dummy_child_watch (GPid     pid,
                    gint     status,
@@ -191,6 +231,8 @@ nemo_launch_application_by_uri (GAppInfo  *application,
 			nemo_recent_add_file (file, application);
 			nemo_file_unref (file);
 		}
+	} else {
+		nemo_report_launch_error (error, parent_window);
 	}
 
 	g_list_free_full (locations, g_object_unref);
@@ -204,22 +246,36 @@ launch_application_from_command_internal (const gchar *full_command,
 	GAppInfo *app;
 	GdkAppLaunchContext *ctx;
 	GdkDisplay *display;
+	GError *error = NULL;
 
 	if (use_terminal) {
-		eel_gnome_open_terminal_on_screen (full_command, screen);
+		g_auto(GStrv) argv = NULL;
+		g_autoptr(GError) error = NULL;
+
+		/* The command is written like the Exec key of a desktop file, where %% is a percent sign. */
+		g_auto(GStrv) parts = g_strsplit (full_command, "%%", -1);
+		g_autofree char *command_line = g_strjoinv ("%", parts);
+
+		if (!g_shell_parse_argv (command_line, NULL, &argv, &error) ||
+		    !eel_gnome_open_terminal_on_screen ((const char * const *) argv, screen, &error)) {
+			eel_show_error_dialog (_("There was an error launching the application."),
+					       error->message, NULL);
+		}
 	} else {
-		app = g_app_info_create_from_commandline (full_command, NULL, 0, NULL);
+		app = g_app_info_create_from_commandline (full_command, NULL, 0, &error);
 
 		if (app != NULL) {
 			display = gdk_screen_get_display (screen);
 			ctx = gdk_display_get_app_launch_context (display);
 			gdk_app_launch_context_set_screen (ctx, screen);
 
-			g_app_info_launch (app, NULL, G_APP_LAUNCH_CONTEXT (ctx), NULL);
+			g_app_info_launch (app, NULL, G_APP_LAUNCH_CONTEXT (ctx), &error);
 
 			g_object_unref (app);
 			g_object_unref (ctx);
 		}
+
+		nemo_report_launch_error (error, NULL);
 	}
 }					  
 
@@ -249,7 +305,7 @@ nemo_launch_application_from_command (GdkScreen  *screen,
 	va_start (ap, use_terminal);
 
 	while ((parameter = va_arg (ap, char *)) != NULL) {
-		quoted_parameter = g_shell_quote (parameter);
+		quoted_parameter = nemo_quote_for_command (parameter);
 		tmp = g_strconcat (full_command, " ", quoted_parameter, NULL);
 		g_free (quoted_parameter);
 
@@ -289,7 +345,7 @@ nemo_launch_application_from_command_array (GdkScreen  *screen,
 
 	if (parameters != NULL) {
 		for (p = parameters; *p != NULL; p++) {
-			quoted_parameter = g_shell_quote (*p);
+			quoted_parameter = nemo_quote_for_command (*p);
 			tmp = g_strconcat (full_command, " ", quoted_parameter, NULL);
 			g_free (quoted_parameter);
 

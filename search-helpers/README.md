@@ -28,6 +28,9 @@ The `Nemo Search Helper` group name is mandatory.
   event of a tie, the last helper processed is used (the order of files processed is undefined). If the `Priority` entry is missing,
   the value is assumed to be 100.
 - The `TryExec`, `Exec` and `MimeType` keys are mandatory.
+- A helper that can't work at all, for instance because a module it needs isn't installed, should exit with status 127. It
+  isn't used again until the program restarts, and the next helper for that type is tried.
+- A helper that writes nothing for 60 seconds, or whose search is cancelled, gets SIGTERM and shortly after SIGKILL.
 
 These definition files can be placed in `<datadir>/nemo/search-helpers` where `<datadir>` can be some directory in XDG_DATA_DIRS or under the user's data directory (`~/.local/share/namo/search-helpers`). The user directory is *always* processed last.
 

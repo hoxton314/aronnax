@@ -19,11 +19,14 @@
 
 #include "nemo-action.h"
 #include "nemo-action-symbols.h"
+#include <eel/eel-gnome-extensions.h>
+#include <eel/eel-stock-dialogs.h>
 #include <eel/eel-string.h>
 #include <eel/eel-vfs-extensions.h>
 #include <eel/eel-gtk-extensions.h>
 #include <glib/gi18n.h>
 #include <gdk/gdk.h>
+#include <sys/stat.h>
 #include "nemo-file-utilities.h"
 #include "nemo-program-choosing.h"
 #include "nemo-ui-utilities.h"
@@ -56,7 +59,10 @@ typedef struct {
     guint gsettings_recalc_timeout_id;
     gboolean dbus_satisfied;
     gboolean gsettings_satisfied;
+    gboolean gsettings_missing;
     gboolean escape_underscores;
+    gboolean expanding_command;
+    gchar open_quote;
     gboolean escape_space;
     gboolean show_in_blank_desktop;
     gboolean sidebar_allow;
@@ -393,7 +399,7 @@ recalc_gsettings_conditions (NemoAction *action)
 
     DEBUG ("Recalculating gsettings conditions for %s", action->key_file_path);
 
-    pass = TRUE;
+    pass = !priv->gsettings_missing;
 
     for (l = priv->gsettings; l != NULL; l = l->next) {
         GSettingsCondition *cond;
@@ -506,6 +512,7 @@ setup_gsettings_condition (NemoAction *action,
     GSettingsSchema *schema;
     gchar **split;
     gint len;
+    gboolean found = FALSE;
 
     split = g_strsplit (condition, " ", 6);
     len = g_strv_length (split);
@@ -533,7 +540,8 @@ setup_gsettings_condition (NemoAction *action,
     schema_source = g_settings_schema_source_get_default();
     schema = g_settings_schema_source_lookup (schema_source, split[GSETTINGS_SCHEMA_INDEX], TRUE);
 
-    if (schema) {
+    /* g_settings_new() aborts for a schema without a fixed path. */
+    if (schema && g_settings_schema_get_path (schema) != NULL) {
         GSettings *settings;
         gchar **keys;
         gint i;
@@ -564,15 +572,22 @@ setup_gsettings_condition (NemoAction *action,
 
                 g_free (signal_string);
 
+                found = TRUE;
                 break;
             }
         }
 
         g_object_unref (settings);
         g_strfreev (keys);
-        g_settings_schema_unref (schema);
     }
 
+    if (!found) {
+        g_warning ("Action '%s' won't be shown, there is no setting for its condition: %s",
+                   action->key_file_path, condition);
+        priv->gsettings_missing = TRUE;
+    }
+
+    g_clear_pointer (&schema, g_settings_schema_unref);
     g_strfreev (split);
 }
 
@@ -611,8 +626,18 @@ populate_patterns_and_filenames (NemoAction   *action,
 
     for (i = 0; i < g_strv_length (array); i++) {
         GString *str = g_string_new (array[i]);
+        gsize start = array[i][0] == '!' ? 1 : 0;
 
-        g_string_replace (str, "~", g_get_home_dir (), 1);
+        // Only a leading ~ is the home directory, others are part of a name (*~, ~$report.docx)
+        if (array[i][start] == '~' && (array[i][start + 1] == '/' || array[i][start + 1] == '\0')) {
+            g_string_erase (str, start, 1);
+            g_string_insert (str, start, g_get_home_dir ());
+        }
+
+        // Paths are compared without a trailing slash
+        while (str->len > start + 1 && str->str[start] == '/' && g_str_has_suffix (str->str, "/")) {
+            g_string_truncate (str, str->len - 1);
+        }
 
         if (g_strstr_len (str->str, -1, "?") || g_strstr_len (str->str, -1, "*")) {
             if (g_str_has_prefix (str->str, "!")) {
@@ -639,6 +664,55 @@ populate_patterns_and_filenames (NemoAction   *action,
     *forbidden_filenames = g_list_reverse (*forbidden_filenames);
 }
 
+typedef struct {
+    GKeyFile *key_file;
+    struct stat info;
+} ParsedFile;
+
+static void
+parsed_file_free (gpointer data)
+{
+    ParsedFile *parsed = data;
+
+    g_key_file_unref (parsed->key_file);
+    g_free (parsed);
+}
+
+/* Every view and sidebar makes its own actions from the same files, so keep the parsed
+ * files for as long as they don't change. Don't modify the result. */
+static GKeyFile *
+load_action_file (const gchar *path)
+{
+    static GHashTable *parsed_files = NULL;
+    ParsedFile *parsed;
+    struct stat info;
+
+    if (parsed_files == NULL) {
+        parsed_files = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, parsed_file_free);
+    }
+
+    if (stat (path, &info) != 0) {
+        g_hash_table_remove (parsed_files, path);
+        return g_key_file_new ();
+    }
+
+    parsed = g_hash_table_lookup (parsed_files, path);
+
+    if (parsed == NULL ||
+        parsed->info.st_ino != info.st_ino ||
+        parsed->info.st_size != info.st_size ||
+        parsed->info.st_mtim.tv_sec != info.st_mtim.tv_sec ||
+        parsed->info.st_mtim.tv_nsec != info.st_mtim.tv_nsec) {
+        parsed = g_new0 (ParsedFile, 1);
+        parsed->info = info;
+        parsed->key_file = g_key_file_new ();
+        g_key_file_load_from_file (parsed->key_file, path, G_KEY_FILE_NONE, NULL);
+        g_hash_table_replace (parsed_files, g_strdup (path), parsed);
+    }
+
+    return g_key_file_ref (parsed->key_file);
+}
+
 void
 nemo_action_constructed (GObject *object)
 {
@@ -648,9 +722,7 @@ nemo_action_constructed (GObject *object)
 
     G_OBJECT_CLASS (nemo_action_parent_class)->constructed (object);
 
-    GKeyFile *key_file = g_key_file_new();
-
-    g_key_file_load_from_file (key_file, action->key_file_path, G_KEY_FILE_NONE, NULL);
+    GKeyFile *key_file = load_action_file (action->key_file_path);
 
     gchar *orig_label = g_key_file_get_locale_string (key_file,
                                                       ACTION_FILE_GROUP,
@@ -870,7 +942,7 @@ nemo_action_constructed (GObject *object)
             }
             else {
                 g_warning ("Ignoring invalid condition: %s."
-                           " See sample action at /usr/share/nemo/actions/sample.nemo_action", condition);
+                           " See sample action at " NEMO_DATADIR "/actions/sample.nemo_action", condition);
             }
         }
     }
@@ -937,27 +1009,25 @@ nemo_action_constructed (GObject *object)
     g_clear_object (&gicon);
     g_free (stock_id);
     g_free (quote_type_string);
-    g_key_file_free (key_file);
+    g_key_file_unref (key_file);
 }
 
 NemoAction *
 nemo_action_new (const gchar *name, 
                  const gchar *path)
 {
-    GKeyFile *key_file = g_key_file_new();
-
-    g_key_file_load_from_file (key_file, path, G_KEY_FILE_NONE, NULL);
+    GKeyFile *key_file = load_action_file (path);
 
     if (!g_key_file_has_group (key_file, ACTION_FILE_GROUP)) {
         DEBUG ("Action file '%s' is missing [Nemo Action] group, skipping.", path);
-        g_key_file_free (key_file);
+        g_key_file_unref (key_file);
         return NULL;
     }
 
     if (g_key_file_has_key (key_file, ACTION_FILE_GROUP, KEY_ACTIVE, NULL)) {
         if (!g_key_file_get_boolean (key_file, ACTION_FILE_GROUP, KEY_ACTIVE, NULL)) {
             DEBUG ("Action file '%s' is marked inactive, skipping.", path);
-            g_key_file_free (key_file);
+            g_key_file_unref (key_file);
             return NULL;
         }
     }
@@ -1051,7 +1121,7 @@ nemo_action_new (const gchar *name,
     g_strfreev (ext);
     g_strfreev (mimes);
     g_strfreev (deps);
-    g_key_file_free (key_file);
+    g_key_file_unref (key_file);
 
     return finish ? g_object_new (NEMO_TYPE_ACTION,
                                   "name", name,
@@ -1213,10 +1283,57 @@ parent_is_desktop (NemoFile *parent)
     return is_desktop;
 }
 
+/* The quote character that is still open after the first @len bytes of a command
+ * line, the way g_shell_parse_argv() reads it, or 0. */
+static gchar
+get_open_quote (const gchar *command, gsize len)
+{
+    gchar quote = 0;
+    gsize i;
+
+    for (i = 0; i < len; i++) {
+        if (command[i] == '\\' && quote != '\'') {
+            i++;
+        } else if (quote != 0) {
+            if (command[i] == quote)
+                quote = 0;
+        } else if (command[i] == '\'' || command[i] == '"') {
+            quote = command[i];
+        }
+    }
+
+    return quote;
+}
+
+static gchar *
+escape_path (NemoAction *action, const gchar *path)
+{
+    NemoActionPrivate *priv = nemo_action_get_instance_private (action);
+    gchar *ret;
+
+    if (priv->quote_type == QUOTE_TYPE_DOUBLE) {
+        ret = eel_str_escape_double_quoted_content (path);
+    } else if (priv->quote_type == QUOTE_TYPE_SINGLE) {
+        // Replace literal ' with a close ', a \', and an open '
+        ret = eel_str_replace_substring (path, "'", "'\\''");
+    } else {
+        ret = eel_str_escape_shell_characters (path);
+
+        /* In quotes, the backslashes are still there for a nested shell to read. */
+        if (ret != NULL && priv->expanding_command && priv->open_quote == '\'') {
+            gchar *tmp = ret;
+
+            ret = eel_str_replace_substring (tmp, "'", "'\\''");
+            g_free (tmp);
+        }
+    }
+
+    return ret;
+}
+
 static gchar *
 get_path (NemoAction *action, NemoFile *file)
 {
-    NemoActionPrivate *priv = nemo_action_get_instance_private (action);
     gchar *ret, *orig;
     GFile *location;
 
@@ -1229,14 +1346,7 @@ get_path (NemoAction *action, NemoFile *file)
     orig = g_file_get_path (location);
     g_object_unref (location);
 
-    if (priv->quote_type == QUOTE_TYPE_DOUBLE) {
-        ret = eel_str_escape_double_quoted_content (orig);
-    } else if (priv->quote_type == QUOTE_TYPE_SINGLE) {
-        // Replace literal ' with a close ', a \', and an open '
-        ret = eel_str_replace_substring (orig, "'", "'\\''");
-    } else {
-        ret = eel_str_escape_shell_characters (orig);
-    }
+    ret = escape_path (action, orig);
 
     g_free (orig);
 
@@ -1256,6 +1366,45 @@ score_append (NemoAction *action, GString *str, const gchar *c)
     } else {
         return g_string_append (str, c);
     }
+}
+
+/* Append a uri or display name. In a command it stays a single argument, whether or not
+ * the Exec line has quotes around the token. @quoted is for the tokens that Quote= applies to. */
+static GString *
+append_text (NemoAction *action, GString *str, const gchar *text, gboolean quoted)
+{
+    NemoActionPrivate *priv = nemo_action_get_instance_private (action);
+    gchar *escaped;
+    gchar quote;
+
+    if (text == NULL)
+        return str;
+
+    if (!priv->expanding_command)
+        return score_append (action, str, text);
+
+    quote = priv->open_quote;
+
+    if (quoted && (priv->quote_type == QUOTE_TYPE_SINGLE || priv->quote_type == QUOTE_TYPE_DOUBLE)) {
+        gchar added = priv->quote_type == QUOTE_TYPE_SINGLE ? '\'' : '"';
+
+        if (quote == 0)
+            quote = added;
+        else if (quote == added)
+            quote = 0;
+    }
+
+    if (quote == '\'')
+        escaped = eel_str_replace_substring (text, "'", "'\\''");
+    else if (quote == '"')
+        escaped = eel_str_escape_double_quoted_content (text);
+    else
+        escaped = eel_str_escape_shell_characters (text);
+
+    str = g_string_append (str, escaped);
+    g_free (escaped);
+
+    return str;
 }
 
 static GString *
@@ -1298,7 +1447,6 @@ insert_quote (NemoAction *action, GString *str)
 static gchar *
 get_device_path (NemoAction *action, NemoFile *file)
 {
-    NemoActionPrivate *priv = nemo_action_get_instance_private (action);
     GMount *mount = nemo_file_get_mount (file);
 
     g_return_val_if_fail (mount != NULL, NULL);
@@ -1308,14 +1456,7 @@ get_device_path (NemoAction *action, NemoFile *file)
 
     id = g_volume_get_identifier (volume, G_VOLUME_IDENTIFIER_KIND_UNIX_DEVICE);
 
-    if (priv->quote_type == QUOTE_TYPE_DOUBLE) {
-        ret = eel_str_escape_double_quoted_content (id);
-    } else if (priv->quote_type == QUOTE_TYPE_SINGLE) {
-        // Replace literal ' with a close ', a \', and an open '
-        ret = eel_str_replace_substring (id, "'", "'\\''");
-    } else {
-        ret = eel_str_escape_shell_characters (id);
-    }
+    ret = escape_path (action, id);
 
     g_free (id);
 
@@ -1375,7 +1516,7 @@ get_insertion_string (NemoAction *action,
                         uri = nemo_file_get_uri (NEMO_FILE (l->data));
                     }
 
-                    str = score_append (action, str, uri);
+                    str = append_text (action, str, uri, TRUE);
                     g_free (uri);
                     str = insert_quote (action, str);
                     first = FALSE;
@@ -1429,7 +1570,7 @@ default_parent_uri:
                 }
 
                 str = insert_quote (action, str);
-                str = score_append (action, str, uri);
+                str = append_text (action, str, uri, TRUE);
                 str = insert_quote (action, str);
                 g_free (uri);
             }
@@ -1437,7 +1578,7 @@ default_parent_uri:
         case TOKEN_FILE_DISPLAY_NAME:
             if (g_list_length (selection) > 0) {
                 gchar *file_display_name = nemo_file_get_display_name (NEMO_FILE (selection->data));
-                str = score_append (action, str, file_display_name);
+                str = append_text (action, str, file_display_name, FALSE);
                 g_free (file_display_name);
             } else {
                 goto default_parent_display_name;
@@ -1454,7 +1595,7 @@ default_parent_display_name:
                 else
                     parent_display_name = nemo_file_get_display_name (parent);
                 str = insert_quote (action, str);
-                str = score_append (action, str, parent_display_name);
+                str = append_text (action, str, parent_display_name, TRUE);
                 str = insert_quote (action, str);
                 g_free (parent_display_name);
             }
@@ -1479,7 +1620,9 @@ default_parent_display_name:
         case TOKEN_FILE_DISPLAY_NAME_NO_EXT:
             if (g_list_length (selection) > 0) {
                 gchar *file_display_name = nemo_file_get_display_name (NEMO_FILE (selection->data));
-                str = score_append (action, str, eel_filename_strip_extension (file_display_name));
+                gchar *stripped = eel_filename_strip_extension (file_display_name);
+                str = append_text (action, str, stripped, FALSE);
+                g_free (stripped);
                 g_free (file_display_name);
             } else {
                 goto default_parent_path;
@@ -1500,6 +1643,7 @@ expand_action_string (NemoAction *action,
                       GString    *str,
                       GtkWindow  *window)
 {
+    NemoActionPrivate *priv = nemo_action_get_instance_private (action);
     gchar *ptr;
     TokenType token_type;
 
@@ -1507,6 +1651,8 @@ expand_action_string (NemoAction *action,
 
     while (ptr != NULL) {
         gint shift = ptr - str->str;
+
+        priv->open_quote = priv->expanding_command ? get_open_quote (str->str, shift) : 0;
 
         gchar *insertion = get_insertion_string (action, token_type, selection, parent, window);
         str = g_string_erase (str, shift, 2);
@@ -1541,6 +1687,7 @@ nemo_action_activate (NemoAction *action,
     error = NULL;
 
     priv->escape_underscores = FALSE;
+    priv->expanding_command = TRUE;
 
     exec = expand_action_string (action, selection, parent, exec, window);
 
@@ -1552,26 +1699,23 @@ nemo_action_activate (NemoAction *action,
     DEBUG ("Action Spawning: %s", exec->str);
 
     if (priv->run_in_terminal) {
-        gint argcp;
         gchar **argvp;
 
-        if (g_shell_parse_argv (exec->str, &argcp, &argvp, &error)) {
-            nemo_launch_application_from_command_array (gdk_screen_get_default (),
-                                                        argvp[0],
-                                                        TRUE,
-                                                        (const char * const *)(argvp + sizeof (gchar)));
+        if (g_shell_parse_argv (exec->str, NULL, &argvp, &error)) {
+            eel_gnome_open_terminal_on_screen ((const gchar * const *) argvp,
+                                               gdk_screen_get_default (),
+                                               &error);
             g_strfreev (argvp);
-        } else {
-            DEBUG ("Could not parse arguments terminal launch.  Possibly turn off Quotes and remove any from your Exec line: %s\n",
-                   error->message);
-            g_error_free (error);
         }
     } else {
-        if (!g_spawn_command_line_async (exec->str, &error)) {
-            DEBUG ("Error spawning action: %s\n",
-                   error->message);
-            g_error_free (error);
-        }
+        g_spawn_command_line_async (exec->str, &error);
+    }
+
+    if (error != NULL) {
+        eel_show_error_dialog (_("There was an error launching the application."),
+                               error->message,
+                               window);
+        g_error_free (error);
     }
 
     g_string_free (exec, TRUE);
@@ -1639,6 +1783,7 @@ get_final_label (NemoAction *action,
         return NULL;
 
     priv->escape_underscores = TRUE;
+    priv->expanding_command = FALSE;
 
     GString *str = g_string_new (orig_label);
 
@@ -1662,6 +1807,7 @@ get_final_tt (NemoAction *action,
         return NULL;
 
     priv->escape_underscores = FALSE;
+    priv->expanding_command = FALSE;
 
     GString *str = g_string_new (orig_tt);
 
@@ -1728,6 +1874,7 @@ check_exec_condition (NemoAction  *action,
     error = NULL;
 
     priv->escape_underscores = FALSE;
+    priv->expanding_command = TRUE;
 
     exec = expand_action_string (action, selection, parent, exec, window);
 
@@ -1746,6 +1893,8 @@ check_exec_condition (NemoAction  *action,
             DEBUG ("Error spawning exec condition: %s\n",
                    error->message);
             g_error_free (error);
+            g_string_free (exec, TRUE);
+            return FALSE;
         }
 
     DEBUG ("Action checking exec condition '%s' returned: %d", exec->str, return_code);
@@ -1847,7 +1996,7 @@ check_is_allowed (NemoAction *action,
             for (ll = allowed_names; ll != NULL; ll = ll->next) {
                 gchar *aname = (gchar *) ll->data;
 
-                if (name[0] == '/' && g_strcmp0 (path, aname) == 0) {
+                if (aname[0] == '/' && g_strcmp0 (path, aname) == 0) {
                         allowed_allowed = TRUE;
                         break;
                 }
@@ -1874,7 +2023,7 @@ check_is_allowed (NemoAction *action,
 
             for (ll = forbidden_names; ll != NULL; ll = ll->next) {
                 gchar *fname = (gchar *) ll->data;
-                if (name[0] == '/' && g_strcmp0 (path, fname) == 0) {
+                if (fname[0] == '/' && g_strcmp0 (path, fname) == 0) {
                     forbidden_allowed = FALSE;
                     break;
                 }

@@ -526,11 +526,7 @@ nemo_window_slot_dispose (GObject *object)
 	 * It was already here before the slot move, though */
 	nemo_file_unref (slot->viewed_file);
 
-	if (slot->location) {
-		/* TODO? why do we ref here, instead of unreffing?
-		 * It was already here before the slot migration, though */
-		g_object_ref (slot->location);
-	}
+	g_clear_object (&slot->location);
 
 	g_list_free_full (slot->pending_selection, g_object_unref);
 	slot->pending_selection = NULL;
@@ -726,6 +722,10 @@ nemo_window_slot_set_show_thumbnails (NemoWindowSlot *slot,
                                       gboolean show_thumbnails)
 {
   NemoDirectory *directory;
+
+  if (slot->location == NULL) {
+    return;
+  }
 
   directory = nemo_directory_get (slot->location);
   nemo_directory_set_show_thumbnails(directory, show_thumbnails);

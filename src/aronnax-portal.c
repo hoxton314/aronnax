@@ -138,7 +138,8 @@ empty_results (void)
 }
 
 /* Echo each choice's default back; Aronnax doesn't show extra widgets yet, so
- * apps get the value they asked for. */
+ * apps get the value they asked for. An empty default leaves the pick to us: take
+ * the first option, or "false" for a choice without options (a check box). */
 static GVariant *
 choices_results (GVariant *choices)
 {
@@ -152,6 +153,13 @@ choices_results (GVariant *choices)
     if (choices != NULL) {
         g_variant_iter_init (&iter, choices);
         while (g_variant_iter_next (&iter, "(&s&s@a(ss)&s)", &id, &label, &options, &selected)) {
+            if (selected[0] == '\0') {
+                selected = "false";
+                if (g_variant_n_children (options) > 0) {
+                    g_variant_get_child (options, 0, "(&s&s)", &selected, NULL);
+                }
+            }
+
             g_variant_builder_add (&builder, "(ss)", id, selected);
             g_variant_unref (options);
         }
@@ -340,6 +348,21 @@ lookup_path (GVariant *options, const gchar *key)
     return NULL;
 }
 
+/* SaveFiles names are appended to the folder the user picks and must not lead
+ * out of it. */
+static gboolean
+save_names_are_valid (gchar **names)
+{
+    for (gint i = 0; names[i] != NULL; i++) {
+        if (names[i][0] == '\0' || strchr (names[i], G_DIR_SEPARATOR) != NULL ||
+            strcmp (names[i], ".") == 0 || strcmp (names[i], "..") == 0) {
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
 static Handle *
 start_request (AronnaxPortal         *portal,
                Method                 method,
@@ -446,9 +469,10 @@ handle_save_file (AronnaxImplFileChooser *object,
     if (file != NULL) {
         g_autoptr(GFile) parent = g_file_get_parent (file);
         g_autofree gchar *basename = g_file_get_basename (file);
+        g_autofree gchar *display = g_filename_display_name (basename);
 
         aronnax_picker_set_start_location (handle->picker, parent != NULL ? parent : folder);
-        aronnax_picker_set_current_name (handle->picker, basename);
+        aronnax_picker_set_current_name (handle->picker, display);
     } else {
         aronnax_picker_set_start_location (handle->picker, folder);
 
@@ -480,6 +504,15 @@ handle_save_files (AronnaxImplFileChooser *object,
 
     if (g_variant_lookup (options, "files", "@aay", &files)) {
         handle->save_files = g_variant_dup_bytestring_array (files, NULL);
+
+        if (!save_names_are_valid (handle->save_files)) {
+            g_warning ("SaveFiles: %s asked for a file name with a path in it", app_id);
+            complete (handle, PORTAL_RESPONSE_OTHER, empty_results ());
+            handle_free (handle);
+            return TRUE;
+        }
+
+        aronnax_picker_set_save_names (handle->picker, (const gchar *const *) handle->save_files);
     }
 
     folder = lookup_path (options, "current_folder");
@@ -569,7 +602,6 @@ aronnax_portal_new (GDBusConnection *connection, GError **error)
 
     portal->connection = g_object_ref (connection);
     portal->skeleton = aronnax_impl_file_chooser_skeleton_new ();
-
 
     g_signal_connect (portal->skeleton, "handle-open-file", G_CALLBACK (handle_open_file), portal);
     g_signal_connect (portal->skeleton, "handle-save-file", G_CALLBACK (handle_save_file), portal);

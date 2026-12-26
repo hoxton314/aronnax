@@ -29,6 +29,9 @@
 #include <string.h>
 #include <glib.h>
 #include <gio/gio.h>
+#include <gio/gunixinputstream.h>
+#include <signal.h>
+#include <unistd.h>
 
 #define DEBUG_FLAG NEMO_DEBUG_SEARCH
 #include "nemo-debug.h"
@@ -43,11 +46,24 @@
 #define CONTENT_SEARCH_BATCH_SIZE 1
 #define SNIPPET_EXTEND_SIZE 100
 
+/* File contents are searched in pieces of this size. A match has to fit in the
+ * overlap to be found for certain when it lies across two pieces. */
+#define CONTENT_CHUNK_SIZE (1024 * 1024)
+#define CONTENT_OVERLAP_SIZE (64 * 1024)
+#define CONTENT_LOOKBEHIND_SIZE 1024
+
+/* Give up on a helper that hasn't written anything for this long. */
+#define HELPER_TIMEOUT_MS (60 * 1000)
+#define HELPER_DEFAULT_PRIORITY 100
+#define HELPER_EXIT_CANNOT_START 127
+
 typedef struct {
     gchar *filename;
     gchar *def_path;
     gchar *exec_format;
-    /* future? */
+    gint priority;
+    gint index; /* in the order they were loaded */
+    gint cannot_start; /* atomic */
 } SearchHelper;
 
 typedef struct {
@@ -63,7 +79,6 @@ typedef struct {
 
 	gint n_processed_files;
     GRegex *content_re;
-    GRegex *newline_re;
 
     GRegex *filename_re;
     GList *filename_glob_patterns;
@@ -77,6 +92,7 @@ typedef struct {
     gboolean file_case_sensitive;
     gboolean file_use_regex;
     gboolean location_supports_content_search;
+    gboolean invalid_pattern;
 
     GTimer *timer;
 } SearchThreadData;
@@ -152,6 +168,8 @@ process_search_helper_file (const gchar *path)
     gchar *abs_try_path = NULL;
     gchar **mime_types = NULL;
     gsize n_types;
+    gint priority;
+    static gint n_loaded = 0;
     gint i;
 
     DEBUG ("Loading search helper: %s", path);
@@ -209,6 +227,13 @@ process_search_helper_file (const gchar *path)
         goto done;
     }
 
+    priority = HELPER_DEFAULT_PRIORITY;
+    if (g_key_file_has_key (key_file, SEARCH_HELPER_GROUP, "Priority", NULL)) {
+        priority = g_key_file_get_integer (key_file, SEARCH_HELPER_GROUP, "Priority", NULL);
+    }
+
+    n_loaded++;
+
     /* The helper table is keyed to mimetype strings, which will point to the same value */
 
     for (i = 0; i < n_types; i++) {
@@ -222,6 +247,8 @@ process_search_helper_file (const gchar *path)
         helper->filename = g_path_get_basename (path);
         helper->def_path = g_strdup (path);
         helper->exec_format = g_strdup (exec_format);
+        helper->priority = priority;
+        helper->index = n_loaded;
 
         existing = g_hash_table_lookup (search_helpers, mime_type);
 
@@ -336,7 +363,7 @@ nemo_search_engine_advanced_create_filename_regex (NemoQuery  *query,
     }
 
     text = nemo_query_get_file_pattern (query);
-    normalized = g_utf8_normalize (text, -1, G_NORMALIZE_NFD);
+    normalized = g_utf8_normalize (text, -1, G_NORMALIZE_NFC);
 
     flags = G_REGEX_OPTIMIZE;
 
@@ -399,6 +426,22 @@ nemo_search_engine_advanced_create_content_regex (NemoQuery  *query,
                         error);
 }
 
+/* "/dev" covers "/dev/shm", but not "/devel". */
+static gboolean
+path_is_in_folder (const gchar *path,
+                   const gchar *folder)
+{
+    gsize len = strlen (folder);
+
+    while (len > 1 && folder[len - 1] == '/') {
+        len--;
+    }
+
+    return len > 0 &&
+           strncmp (path, folder, len) == 0 &&
+           (path[len] == '\0' || path[len] == '/' || folder[len - 1] == '/');
+}
+
 static SearchThreadData *
 search_thread_data_new (NemoSearchEngineAdvanced *engine,
 			NemoQuery *query)
@@ -437,6 +480,7 @@ search_thread_data_new (NemoSearchEngineAdvanced *engine,
             if (error != NULL) {
                 g_warning ("Filename pattern is invalid: code %d - %s", error->code, error->message);
             }
+            data->invalid_pattern = TRUE;
             g_clear_error (&error);
         } else {
             DEBUG ("regex is '%s'", g_regex_get_pattern (data->filename_re));
@@ -446,7 +490,7 @@ search_thread_data_new (NemoSearchEngineAdvanced *engine,
         gchar **words;
 
         text = nemo_query_get_file_pattern (query);
-        normalized = g_utf8_normalize (text, -1, G_NORMALIZE_NFD);
+        normalized = g_utf8_normalize (text, -1, G_NORMALIZE_NFC);
 
         if (!data->file_case_sensitive) {
             cased = g_utf8_strdown (normalized, -1);
@@ -495,7 +539,8 @@ search_thread_data_new (NemoSearchEngineAdvanced *engine,
     gchar **folders_array = g_settings_get_strv (nemo_search_preferences, NEMO_PREFERENCES_SEARCH_SKIP_FOLDERS);
     for (i = 0; i < g_strv_length (folders_array); i++) {
         /* Don't add an ancestor of the current location if it's in the skip list */
-        if (g_str_has_prefix (g_file_peek_path (location), folders_array[i])) {
+        if (g_file_peek_path (location) != NULL &&
+            path_is_in_folder (g_file_peek_path (location), folders_array[i])) {
             DEBUG ("Ignoring skip folder that is an ancestor to the search root: '%s'", folders_array[i]);
             continue;
         }
@@ -533,22 +578,10 @@ search_thread_data_new (NemoSearchEngineAdvanced *engine,
                 // TODO: Maybe do something in the ui, make the info bar red?
                 g_warning ("Content pattern is invalid: code %d - %s", error->code, error->message);
             }
+            data->invalid_pattern = TRUE;
             g_clear_error (&error);
         } else {
             DEBUG ("regex is '%s'", g_regex_get_pattern (data->content_re));
-        }
-
-        data->newline_re = g_regex_new ("[\\n\\r]{2,}",
-                                           G_REGEX_OPTIMIZE,
-                                           0,
-                                           &error);
-
-        if (data->newline_re == NULL) {
-            if (error != NULL) {
-                // TODO: Maybe do something in the ui, make the info bar red?
-                g_warning ("Whitespace match regex is invalid: code %d - %s", error->code, error->message);
-            }
-            g_clear_error (&error);
         }
     }
 
@@ -567,7 +600,6 @@ search_thread_data_free (SearchThreadData *data)
 	g_list_free_full (data->mime_types, g_free);
 	g_list_free_full (data->hit_list, (GDestroyNotify) file_search_result_free);
     g_clear_pointer (&data->content_re, g_regex_unref);
-    g_clear_pointer (&data->newline_re, g_regex_unref);
     g_clear_pointer (&data->filename_re, g_regex_unref);
     g_list_free_full (data->filename_glob_patterns, (GDestroyNotify) g_pattern_spec_free);
     g_timer_destroy (data->timer);
@@ -645,11 +677,94 @@ send_batch (SearchThreadData *data)
 	G_FILE_ATTRIBUTE_STANDARD_IS_HIDDEN "," \
 	G_FILE_ATTRIBUTE_STANDARD_TYPE "," \
     G_FILE_ATTRIBUTE_STANDARD_SIZE "," \
+    G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK "," \
 	G_FILE_ATTRIBUTE_ID_FILE
 
 #define CONTENT_SEARCH_ATTRIBUTES \
     G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE "," \
     G_FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE
+
+/* Between fork and exec. The helper gets its own process group, so that
+ * programs it runs can be stopped along with it. */
+static void
+helper_child_setup (gpointer user_data)
+{
+    setpgid (0, 0);
+}
+
+static void
+stop_helper (GSubprocess *proc)
+{
+    const gchar *identifier = g_subprocess_get_identifier (proc);
+    pid_t pid;
+    gint i;
+
+    if (identifier == NULL) {
+        return;
+    }
+
+    /* Ask first, a helper may have temporary files to clean up. */
+    pid = atoi (identifier);
+    kill (-pid, SIGTERM);
+
+    for (i = 0; i < 40 && g_subprocess_get_identifier (proc) != NULL; i++) {
+        g_usleep (50 * 1000);
+    }
+
+    if (g_subprocess_get_identifier (proc) != NULL) {
+        kill (-pid, SIGKILL);
+    }
+}
+
+/* Fills the buffer unless the file or the output of the helper ends. */
+static gboolean
+read_piece (GInputStream  *stream,
+            guint8        *buffer,
+            gsize          size,
+            gsize         *bytes_read,
+            GCancellable  *cancellable,
+            GError       **error)
+{
+    GPollFD fds[2];
+    gint n_fds = 1;
+
+    if (!G_IS_UNIX_INPUT_STREAM (stream)) {
+        return g_input_stream_read_all (stream, buffer, size, bytes_read, cancellable, error);
+    }
+
+    *bytes_read = 0;
+
+    fds[0].fd = g_unix_input_stream_get_fd (G_UNIX_INPUT_STREAM (stream));
+    fds[0].events = G_IO_IN;
+    if (g_cancellable_make_pollfd (cancellable, &fds[1])) {
+        n_fds++;
+    }
+
+    while (*bytes_read < size) {
+        gssize n = -1;
+
+        fds[0].revents = fds[1].revents = 0;
+
+        if (g_poll (fds, n_fds, HELPER_TIMEOUT_MS) == 0) {
+            g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "The search helper stopped responding");
+        } else {
+            n = g_input_stream_read (stream, buffer + *bytes_read, size - *bytes_read, cancellable, error);
+        }
+
+        if (n <= 0) {
+            size = n < 0 ? 0 : size;
+            break;
+        }
+
+        *bytes_read += n;
+    }
+
+    if (n_fds > 1) {
+        g_cancellable_release_fd (cancellable);
+    }
+
+    return size > 0;
+}
 
 static GInputStream *
 get_stream_from_helper (SearchHelper *helper,
@@ -658,6 +773,7 @@ get_stream_from_helper (SearchHelper *helper,
                         GError      **error)
 {
     GSubprocess *helper_proc;
+    GSubprocessLauncher *launcher;
     GSubprocessFlags flags;
     GInputStream *stream;
     GString *command_line;
@@ -697,7 +813,10 @@ get_stream_from_helper (SearchHelper *helper,
         flags |= G_SUBPROCESS_FLAGS_STDERR_SILENCE;
     }
 
-    helper_proc = g_subprocess_newv ((const gchar * const *) argv, flags, error);
+    launcher = g_subprocess_launcher_new (flags);
+    g_subprocess_launcher_set_child_setup (launcher, helper_child_setup, NULL, NULL);
+    helper_proc = g_subprocess_launcher_spawnv (launcher, (const gchar * const *) argv, error);
+    g_object_unref (launcher);
 
     stream = NULL;
 
@@ -715,181 +834,348 @@ get_stream_from_helper (SearchHelper *helper,
 
 static gchar *
 create_snippet (GMatchInfo  *match_info,
-                const gchar *contents,
-                gssize       total_length)
+                const gchar *contents)
 {
-    gint start_bytes, end_bytes;
-    gchar *snippet = NULL;
+    GString *marked_up;
+    const gchar *start, *end, *snippet_start, *snippet_end;
+    gint start_bytes, end_bytes, i;
 
-    if (g_match_info_fetch_pos (match_info, 0, &start_bytes, &end_bytes) && start_bytes >= 0) {
-        GString *marked_up;
-        glong start, end, new_start, new_end;
-        gchar *matched_str, *start_substr, *end_substr, *start_escaped, *end_escaped;
-
-        start = g_utf8_pointer_to_offset (contents, contents + start_bytes);
-        end = g_utf8_pointer_to_offset (contents, contents + end_bytes);
-
-        // Extend the snipped forwards and back a bit to give context.
-        new_start = MAX (0, start - SNIPPET_EXTEND_SIZE);
-
-        // g_match_info_fetch_pos() can return an end_bytes that == total_length,
-        // maybe a utf-8 encoding issue - g_utf8_substring can't deal with this,
-        // so just clamp new_end to >= end.
-        new_end = MIN (end + SNIPPET_EXTEND_SIZE, MAX (end, total_length - 1));
-
-        matched_str = g_match_info_fetch (match_info, 0);
-
-        start_substr = g_utf8_substring (contents, new_start, start);
-        start_escaped = g_markup_escape_text (start_substr, -1);
-        g_free (start_substr);
-
-        end_substr = g_utf8_substring (contents, end, new_end);
-        end_escaped = g_markup_escape_text (end_substr, -1);
-        g_free (end_substr);
-
-        marked_up = g_string_new (NULL);
-        g_string_append (marked_up, start_escaped);
-        g_string_append (marked_up, "<b>");
-        g_string_append (marked_up, matched_str);
-        g_string_append (marked_up, "</b>");
-        g_string_append (marked_up, end_escaped);
-
-        g_free (start_escaped);
-        g_free (end_escaped);
-        g_free (matched_str);
-
-        snippet = g_string_free (marked_up, FALSE);
-    }
-
-    return snippet;
-}
-
-static gchar *
-load_contents (SearchThreadData *data,
-               GFile            *file,
-               SearchHelper     *helper,
-               GError          **error)
-{
-    // TODO: Use flock/mmap for local files?
-    GSubprocess *helper_proc;
-    GInputStream *stream = NULL;
-    GString *str;
-
-    helper_proc = NULL;
-
-    if (helper != NULL) {
-        stream = get_stream_from_helper (helper, file, &helper_proc, error);
-    } else {
-        // text/plain
-        stream = G_INPUT_STREAM (g_file_read (file, data->cancellable, error));
-    }
-
-    if (stream == NULL) {
+    if (!g_match_info_fetch_pos (match_info, 0, &start_bytes, &end_bytes) || start_bytes < 0) {
         return NULL;
     }
 
-    str = g_string_new (NULL);
-    gssize len = 0;
+    start = snippet_start = contents + start_bytes;
+    end = snippet_end = contents + end_bytes;
 
-    do {
-        gchar chunk[4096];
-        len = g_input_stream_read (stream, chunk, 4096, data->cancellable, error);
-
-        if (len <= 0) {
-            break;
-        }
-
-        g_string_append_len (str, chunk, len);
-    } while (!g_cancellable_is_cancelled (data->cancellable));
-
-    g_input_stream_close (stream,
-                          data->cancellable,
-                          *error == NULL ? error : NULL);
-
-    // GSubprocess owns the input stream for its STDOUT, but we own it for the text/plain stream.
-    if (helper_proc != NULL) {
-        g_subprocess_wait (helper_proc,
-                           NULL,
-                           *error == NULL ? error : NULL);
-        g_object_unref (helper_proc);
-    } else {
-        g_object_unref (stream);
+    // Extend the snippet forwards and back a bit to give context.
+    for (i = 0; i < SNIPPET_EXTEND_SIZE && snippet_start > contents; i++) {
+        snippet_start = g_utf8_prev_char (snippet_start);
     }
 
-    return g_string_free (str, FALSE);
+    for (i = 0; i < SNIPPET_EXTEND_SIZE && *snippet_end != '\0'; i++) {
+        snippet_end = g_utf8_next_char (snippet_end);
+    }
+
+    g_autofree gchar *before = g_markup_escape_text (snippet_start, start - snippet_start);
+    g_autofree gchar *match = g_markup_escape_text (start, end - start);
+    g_autofree gchar *after = g_markup_escape_text (end, snippet_end - end);
+
+    marked_up = g_string_new (NULL);
+    g_string_append_printf (marked_up, "%s<b>%s</b>%s", before, match, after);
+
+    return g_string_free (marked_up, FALSE);
+}
+
+typedef enum {
+    TEXT_ENCODING_UNKNOWN,
+    TEXT_ENCODING_UTF8,
+    TEXT_ENCODING_UTF16_LE,
+    TEXT_ENCODING_UTF16_BE
+} TextEncoding;
+
+/* Turns the bytes of a file into searchable text, piece by piece. */
+typedef struct {
+    TextEncoding encoding;
+    GString *text;
+    gchar line_break; /* first character of an unfinished run of line breaks */
+    gboolean line_break_run;
+} TextDecoder;
+
+static void
+text_decoder_flush_line_break (TextDecoder *decoder)
+{
+    if (decoder->line_break != '\0') {
+        g_string_append_c (decoder->text, decoder->line_break_run ? '\n' : decoder->line_break);
+        decoder->line_break = '\0';
+        decoder->line_break_run = FALSE;
+    }
+}
+
+/* Appends valid UTF-8, with several line breaks in a row reduced to one. */
+static void
+text_decoder_append (TextDecoder *decoder,
+                     const gchar *text,
+                     gsize        length)
+{
+    const gchar *end = text + length;
+
+    while (text < end) {
+        gsize n;
+
+        for (n = 0; text + n < end && text[n] != '\n' && text[n] != '\r'; n++);
+
+        if (n > 0) {
+            text_decoder_flush_line_break (decoder);
+            g_string_append_len (decoder->text, text, n);
+            text += n;
+        } else {
+            if (decoder->line_break != '\0') {
+                decoder->line_break_run = TRUE;
+            } else {
+                decoder->line_break = *text;
+            }
+            text++;
+        }
+    }
 }
 
 static void
+text_decoder_append_unichar (TextDecoder *decoder,
+                             gunichar     c)
+{
+    gchar utf8[6];
+
+    /* The text is a C string, so it can't contain NUL. */
+    if (c == 0) {
+        c = ' ';
+    } else if (!g_unichar_validate (c)) {
+        c = 0xFFFD;
+    }
+
+    text_decoder_append (decoder, utf8, g_unichar_to_utf8 (c, utf8));
+}
+
+/* Returns how many bytes were used. Unless it's the end of the file, a
+ * character that is cut off is left for the next time. */
+static gsize
+text_decoder_feed (TextDecoder  *decoder,
+                   const guint8 *bytes,
+                   gsize         length,
+                   gboolean      at_end)
+{
+    gsize pos = 0;
+
+    if (decoder->encoding == TEXT_ENCODING_UNKNOWN) {
+        decoder->encoding = TEXT_ENCODING_UTF8;
+
+        if (length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+            decoder->encoding = TEXT_ENCODING_UTF16_LE;
+            pos = 2;
+        } else if (length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+            decoder->encoding = TEXT_ENCODING_UTF16_BE;
+            pos = 2;
+        } else if (length >= 3 && memcmp (bytes, "\xEF\xBB\xBF", 3) == 0) {
+            pos = 3;
+        }
+    }
+
+    if (decoder->encoding == TEXT_ENCODING_UTF8) {
+        while (pos < length) {
+            const gchar *start = (const gchar *) bytes + pos;
+            const gchar *invalid;
+
+            g_utf8_validate_len (start, length - pos, &invalid);
+            text_decoder_append (decoder, start, invalid - start);
+            pos += invalid - start;
+
+            if (pos < length) {
+                if (!at_end && bytes[pos] != 0 &&
+                    g_utf8_get_char_validated (invalid, length - pos) == (gunichar) -2) {
+                    break;
+                }
+
+                text_decoder_append_unichar (decoder, bytes[pos] == 0 ? 0 : 0xFFFD);
+                pos++;
+            }
+        }
+    } else {
+        gint high = decoder->encoding == TEXT_ENCODING_UTF16_BE ? 0 : 1;
+
+        while (pos + 1 < length) {
+            gunichar c = bytes[pos + high] << 8 | bytes[pos + 1 - high];
+            gsize used = 2;
+
+            if (c >= 0xD800 && c < 0xDC00) {
+                if (pos + 3 < length) {
+                    gunichar low = bytes[pos + 2 + high] << 8 | bytes[pos + 3 - high];
+
+                    if (low >= 0xDC00 && low < 0xE000) {
+                        c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
+                        used = 4;
+                    }
+                } else if (!at_end) {
+                    break;
+                }
+            }
+
+            text_decoder_append_unichar (decoder, c);
+            pos += used;
+        }
+
+        if (at_end) {
+            pos = length;
+        }
+    }
+
+    if (at_end) {
+        text_decoder_flush_line_break (decoder);
+    }
+
+    return pos;
+}
+
+static gsize
+utf8_boundary_before (const gchar *text,
+                      gsize        pos)
+{
+    while (pos > 0 && (text[pos] & 0xC0) == 0x80) {
+        pos--;
+    }
+
+    return pos;
+}
+
+static FileSearchResult *
+search_stream (SearchThreadData *data,
+               GFile            *file,
+               GInputStream     *stream,
+               gboolean         *reached_end,
+               GError          **error)
+{
+    TextDecoder decoder = { TEXT_ENCODING_UNKNOWN, g_string_new (NULL), '\0', FALSE };
+    FileSearchResult *fsr = NULL;
+    g_autofree guint8 *buffer = g_malloc (CONTENT_CHUNK_SIZE);
+    gsize pending = 0, search_from = 0;
+    gboolean at_end = FALSE, done = FALSE;
+
+    while (!done && !at_end) {
+        GMatchInfo *match_info;
+        GString *text = decoder.text;
+        gsize length, limit, used, keep_from;
+
+        if (!read_piece (stream, buffer + pending, CONTENT_CHUNK_SIZE - pending,
+                         &length, data->cancellable, error)) {
+            break;
+        }
+
+        at_end = length < CONTENT_CHUNK_SIZE - pending;
+        length += pending;
+        used = text_decoder_feed (&decoder, buffer, length, at_end);
+        pending = length - used;
+        memmove (buffer, buffer + used, pending);
+
+        /* Leave matches near the end for the next round, they may go on there. */
+        limit = text->len;
+        if (!at_end) {
+            limit = text->len > CONTENT_OVERLAP_SIZE ?
+                    utf8_boundary_before (text->str, text->len - CONTENT_OVERLAP_SIZE) : 0;
+        }
+
+        if (search_from <= limit) {
+            gsize next_from = limit;
+
+            g_regex_match_full (data->content_re, text->str, text->len, search_from, 0, &match_info, error);
+
+            while (g_match_info_matches (match_info) && !g_cancellable_is_cancelled (data->cancellable)) {
+                gint start, end;
+
+                g_match_info_fetch_pos (match_info, 0, &start, &end);
+                if ((gsize) start >= limit && !at_end) {
+                    break;
+                }
+
+                if (fsr == NULL) {
+                    fsr = file_search_result_new (g_file_get_uri (file), create_snippet (match_info, text->str));
+                }
+
+                if (!data->count_hits) {
+                    done = TRUE;
+                    break;
+                }
+
+                file_search_result_add_hit (fsr);
+                next_from = MAX (limit, (gsize) end);
+
+                if (!g_match_info_next (match_info, error)) {
+                    break;
+                }
+            }
+
+            g_match_info_unref (match_info);
+            search_from = next_from;
+        }
+
+        if (*error != NULL || g_cancellable_is_cancelled (data->cancellable)) {
+            break;
+        }
+
+        /* Keep some of the text already searched, for the snippet and for
+         * patterns that look at what comes before. */
+        keep_from = search_from > CONTENT_LOOKBEHIND_SIZE ?
+                    utf8_boundary_before (text->str, search_from - CONTENT_LOOKBEHIND_SIZE) : 0;
+        g_string_erase (text, 0, keep_from);
+        search_from -= keep_from;
+    }
+
+    g_string_free (decoder.text, TRUE);
+    *reached_end = at_end;
+
+    return fsr;
+}
+
+/* Returns FALSE if the helper turned out not to work at all. */
+static gboolean
 search_for_content_hits (SearchThreadData *data,
                          GFile            *file,
                          SearchHelper     *helper)
 {
-    GMatchInfo *match_info;
-    GError *error;
-    gchar *contents = NULL;
-    gchar *stripped, *utf8;
+    GSubprocess *helper_proc = NULL;
+    GInputStream *stream;
+    GError *error = NULL;
+    FileSearchResult *fsr = NULL;
+    gboolean reached_end = FALSE;
+    gboolean can_start = TRUE;
 
-    error = NULL;
+    if (helper != NULL) {
+        stream = get_stream_from_helper (helper, file, &helper_proc, &error);
+        if (stream == NULL) {
+            g_atomic_int_set (&helper->cannot_start, TRUE);
+            can_start = FALSE;
+        }
+    } else {
+        // text/plain
+        stream = G_INPUT_STREAM (g_file_read (file, data->cancellable, &error));
+    }
 
-    contents = load_contents (data, file, helper, &error);
+    if (stream != NULL) {
+        fsr = search_stream (data, file, stream, &reached_end, &error);
+        g_input_stream_close (stream, NULL, NULL);
+    }
 
-    if (g_cancellable_is_cancelled (data->cancellable)) {
-        g_clear_error (&error);
-        g_free (contents);
-        return;
+    // GSubprocess owns the input stream for its STDOUT, but we own it for the text/plain stream.
+    if (helper_proc != NULL) {
+        if (!reached_end) {
+            stop_helper (helper_proc);
+        }
+        g_subprocess_wait (helper_proc, NULL, NULL);
+
+        if (g_subprocess_get_if_exited (helper_proc) &&
+            g_subprocess_get_exit_status (helper_proc) == HELPER_EXIT_CANNOT_START) {
+            g_warning ("Search helper '%s' can't run, it probably misses a library or module it needs. "
+                       "Not using it any more.", helper->filename);
+            g_atomic_int_set (&helper->cannot_start, TRUE);
+            can_start = FALSE;
+        }
+        g_object_unref (helper_proc);
+    } else {
+        g_clear_object (&stream);
     }
 
     if (error != NULL) {
-        gchar *uri = g_file_get_uri (file);
-        g_warning ("Could not load contents of '%s' during content search: %s", uri, error->message);
-        g_free (uri);
+        if (!g_cancellable_is_cancelled (data->cancellable)) {
+            g_autofree gchar *uri = g_file_get_uri (file);
+            g_warning ("Could not search the contents of '%s': %s", uri, error->message);
+        }
         g_error_free (error);
-        g_free (contents);
-        return;
     }
-
-    utf8 = g_utf8_make_valid (contents, -1);
-    g_free (contents);
-
-    if (data->newline_re != NULL) {
-        stripped = g_regex_replace_literal (data->newline_re, (const gchar *) utf8, -1, 0, "\n", 0, NULL);
-    } else {
-        stripped = g_strdup ((const gchar *) utf8);
-    }
-
-    g_free (utf8);
-
-    FileSearchResult *fsr = NULL;
-
-    g_regex_match (data->content_re, stripped, 0, &match_info);
-
-    while (g_match_info_matches (match_info) && !g_cancellable_is_cancelled (data->cancellable)) {
-        if (fsr == NULL) {
-            fsr = file_search_result_new (g_file_get_uri (file), create_snippet (match_info, stripped, g_utf8_strlen (stripped, -1)));
-        }
-
-        if (!data->count_hits) {
-            break;
-        }
-
-        file_search_result_add_hit (fsr);
-
-        if (!g_match_info_next (match_info, &error) && error) {
-            g_warning ("Error iterating thru pattern matches (/%s/): code %d - %s",
-                       g_regex_get_pattern (data->content_re), error->code, error->message);
-            g_error_free (error);
-            break;
-        }
-    }
-
-    g_match_info_unref (match_info);
-    g_free (stripped);
 
     if (fsr != NULL) {
         g_mutex_lock (&data->hit_list_lock);
         data->hit_list = g_list_prepend (data->hit_list, fsr);
         g_mutex_unlock (&data->hit_list_lock);
     }
+
+    return can_start;
 }
 
 static gboolean
@@ -901,7 +1187,7 @@ hash_func_check_skip_file (gpointer key,
     const gchar *path = user_data;
 
     /* Check the absolute path prefix for skip entries like '/proc' */
-    if (g_str_has_prefix (path, entry)) {
+    if (path_is_in_folder (path, entry)) {
         return TRUE;
     }
 
@@ -917,7 +1203,7 @@ hash_func_check_skip_dir (gpointer key,
     const gchar *path = user_data;
 
     /* Check the absolute path prefix for skip entries like '/proc' */
-    if (g_str_has_prefix (path, entry)) {
+    if (path_is_in_folder (path, entry)) {
         return TRUE;
     }
 
@@ -934,7 +1220,18 @@ static gboolean
 should_skip_child (SearchThreadData *data, GFileInfo *info, GFile *file, gboolean is_dir)
 {
     const gchar *path = g_file_peek_path (file);
-    g_autofree gchar *resolved_path = realpath (path, NULL);
+    g_autofree gchar *resolved_path = NULL;
+
+    if (path == NULL) {
+        /* No local path, as in the trash or admin: only folder names can be
+         * checked. Links aren't followed, their target is unknown. */
+        g_autofree gchar *basename = g_file_get_basename (file);
+
+        return g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) ||
+               g_hash_table_contains (data->skip_folders, basename);
+    }
+
+    resolved_path = realpath (path, NULL);
 
     DEBUG ("Skip check: '%s' realpath is '%s'", path, resolved_path);
 
@@ -950,41 +1247,47 @@ should_skip_child (SearchThreadData *data, GFileInfo *info, GFile *file, gboolea
     return TRUE;
 }
 
-typedef struct
+/* A helper made for exactly this type is preferred to one for a more general
+ * type, then the priority decides, then the one loaded last. */
+static SearchHelper *
+find_helper_for_content_type (const gchar *content_type)
 {
-    GList *helpers;
-    const gchar *content_type;
-} SearchHelperFindData;
+    GHashTableIter iter;
+    gpointer key, value;
+    SearchHelper *best = NULL;
+    gboolean best_exact = FALSE;
 
-static void
-find_matching_helper (gpointer key,
-                      gpointer value,
-                      gpointer user_data)
-{
-    SearchHelperFindData *data = user_data;
+    g_hash_table_iter_init (&iter, search_helpers);
 
-    const gchar *file_content_type = data->content_type;
-    const gchar *helper_mime_type = key;
-    if (g_content_type_is_mime_type (file_content_type, helper_mime_type)) {
-        GList *i;
-        GList *helper_list = value;
+    while (g_hash_table_iter_next (&iter, &key, &value)) {
+        gboolean exact;
+        GList *l;
 
-        for (i = helper_list; i != NULL; i = i->next) {
-            data->helpers = g_list_prepend (data->helpers, i->data);
+        if (!g_content_type_is_mime_type (content_type, key)) {
+            continue;
+        }
+
+        exact = g_content_type_equals (content_type, key);
+
+        for (l = value; l != NULL; l = l->next) {
+            SearchHelper *helper = l->data;
+
+            if (g_atomic_int_get (&helper->cannot_start)) {
+                continue;
+            }
+
+            if (best == NULL ||
+                exact > best_exact ||
+                (exact == best_exact &&
+                 (helper->priority > best->priority ||
+                  (helper->priority == best->priority && helper->index > best->index)))) {
+                best = helper;
+                best_exact = exact;
+            }
         }
     }
-}
 
-static GList *
-lookup_helpers_for_content_type (const gchar *content_type)
-{
-    SearchHelperFindData find_data = { NULL, content_type };
-
-    g_hash_table_foreach (search_helpers,
-                          (GHFunc) find_matching_helper,
-                          (gpointer) &find_data);
-
-    return find_data.helpers;
+    return best;
 }
 
 static void
@@ -1022,12 +1325,10 @@ visit_directory (GFile *dir, SearchThreadData *data)
 			goto next;
 		}
 
-		normalized = g_utf8_normalize (display_name, -1, G_NORMALIZE_NFD);
+		normalized = g_utf8_normalize (display_name, -1, G_NORMALIZE_NFC);
 
         if (data->file_use_regex) {
-            GMatchInfo *match_info;
-            hit = g_regex_match (data->filename_re, normalized, 0, &match_info);
-            g_match_info_unref (match_info);
+            hit = g_regex_match (data->filename_re, normalized, 0, NULL);
         } else {
             gchar *cased;
 
@@ -1085,7 +1386,11 @@ visit_directory (GFile *dir, SearchThreadData *data)
          * Entering 'ccc':
          * - recursive filename search for 'aaa' finds 'aaachild' (a skip entry is ignored if we're in that directory or one of its descendants.)
          */
-        skip_child = should_skip_child (data, info, child, is_dir);
+        skip_child = FALSE;
+        if ((is_dir && data->recurse) ||
+            (hit && data->content_re && data->location_supports_content_search)) {
+            skip_child = should_skip_child (data, info, child, is_dir);
+        }
 
         if (hit) {
             const gchar *content_type;
@@ -1105,17 +1410,10 @@ visit_directory (GFile *dir, SearchThreadData *data)
                     if (g_content_type_is_a (content_type, "text/plain")) {
                         search_for_content_hits (data, child, NULL);
                     } else {
-                        GList *helpers = lookup_helpers_for_content_type (content_type);
-                        if (helpers != NULL) {
-                            GList *i;
+                        SearchHelper *helper;
 
-                            for (i = helpers; i != NULL; i = i->next) {
-                                SearchHelper *helper = i->data;
-                                search_for_content_hits (data, child, helper);
-                            }
-
-                            g_list_free (helpers);
-                        }
+                        while ((helper = find_helper_for_content_type (content_type)) != NULL &&
+                               !search_for_content_hits (data, child, helper));
                     }
                 }
             } else {
@@ -1184,7 +1482,8 @@ search_thread_func (gpointer user_data)
 		g_object_unref (info);
 	}
 
-    while (!g_cancellable_is_cancelled (data->cancellable) &&
+    while (!data->invalid_pattern &&
+           !g_cancellable_is_cancelled (data->cancellable) &&
            (dir = g_queue_pop_head (data->directories)) != NULL) {
 
 		visit_directory (dir, data);

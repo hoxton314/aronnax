@@ -624,6 +624,7 @@ unschedule_keyboard_icon_reveal (NemoIconContainer *container)
 
 	if (details->keyboard_icon_reveal_timer_id != 0) {
 		g_source_remove (details->keyboard_icon_reveal_timer_id);
+		details->keyboard_icon_reveal_timer_id = 0;
 	}
 }
 
@@ -2855,6 +2856,7 @@ finalize (GObject *object)
 	details->icon_set = NULL;
 
 	g_free (details->font);
+	g_clear_pointer (&details->label_font, pango_font_description_free);
 	g_free (details->filter_highlight_text);
 
 	if (details->a11y_item_action_queue != NULL) {
@@ -3029,6 +3031,28 @@ toplevel_touch_event (GtkWidget         *toplevel,
     return GDK_EVENT_PROPAGATE;
 }
 
+/* Whether the font changed since the last time this was called */
+static gboolean
+update_label_font (NemoIconContainer *container)
+{
+	NemoIconContainerDetails *details = container->details;
+	PangoContext *context = gtk_widget_get_pango_context (GTK_WIDGET (container));
+	const PangoFontDescription *font = pango_context_get_font_description (context);
+	double resolution = pango_cairo_context_get_resolution (context);
+
+	if (details->label_font != NULL &&
+	    details->label_resolution == resolution &&
+	    pango_font_description_equal (details->label_font, font)) {
+		return FALSE;
+	}
+
+	g_clear_pointer (&details->label_font, pango_font_description_free);
+	details->label_font = pango_font_description_copy (font);
+	details->label_resolution = resolution;
+
+	return TRUE;
+}
+
 static void
 realize (GtkWidget *widget)
 {
@@ -3038,6 +3062,8 @@ realize (GtkWidget *widget)
 	GTK_WIDGET_CLASS (nemo_icon_container_parent_class)->realize (widget);
 
 	container = NEMO_ICON_CONTAINER (widget);
+
+	update_label_font (container);
 
 	/* Set up DnD.  */
 	nemo_icon_dnd_init (container);
@@ -3099,7 +3125,11 @@ style_updated (GtkWidget *widget)
 		GTK_WIDGET_CLASS (nemo_icon_container_parent_class)->style_updated (widget);
 	}
 
-	refresh_icons_if_realized (container);
+	/* The style is also updated whenever the window gains or loses focus.
+	 * That takes no more than a redraw, which happens anyway. */
+	if (gtk_widget_get_realized (widget) && update_label_font (container)) {
+		refresh_icons_if_realized (container);
+	}
 }
 
 static gboolean
@@ -5406,6 +5436,10 @@ nemo_icon_container_clear (NemoIconContainer *container)
 	clear_keyboard_rubberband_start (container);
 	unschedule_keyboard_icon_reveal (container);
 	set_pending_icon_to_reveal (container, NULL);
+	clear_drag_state (container);
+	details->range_selection_base_icon = NULL;
+	details->double_click_icon[0] = NULL;
+	details->double_click_icon[1] = NULL;
 	details->stretch_icon = NULL;
 	details->drop_target = NULL;
 
@@ -5589,11 +5623,11 @@ selection_changed_at_idle_callback (gpointer data)
 	NemoIconContainer *container;
 
 	container = NEMO_ICON_CONTAINER (data);
+	container->details->selection_changed_id = 0;
 
 	g_signal_emit (container,
 		       signals[SELECTION_CHANGED], 0);
 
-	container->details->selection_changed_id = 0;
 	return FALSE;
 }
 
@@ -5610,18 +5644,17 @@ icon_destroy (NemoIconContainer *container,
 
 	details = container->details;
 
-	item = g_list_find (details->icons, icon);
-	item = item->next ? item->next : item->prev;
+	item = icon->link->next ? icon->link->next : icon->link->prev;
 	icon_to_focus = (item != NULL) ? item->data : NULL;
 
-	details->icons = g_list_remove (details->icons, icon);
+	details->icons = g_list_delete_link (details->icons, icon->link);
 	details->new_icons = g_list_remove (details->new_icons, icon);
 	g_hash_table_remove (details->icon_set, icon->data);
 
 	was_selected = icon->is_selected;
 
 	if (details->keyboard_focus == icon ||
-	    details->keyboard_focus == NULL) {
+	    (details->keyboard_focus == NULL && was_selected)) {
 		if (icon_to_focus != NULL) {
 			set_keyboard_focus (container, icon_to_focus);
 		} else {
@@ -5654,7 +5687,7 @@ icon_destroy (NemoIconContainer *container,
 
 	icon_free (icon);
 
-	if (was_selected) {
+	if (was_selected && details->selection_changed_id == 0) {
 		/* Coalesce multiple removals causing multiple selection_changed events */
 		details->selection_changed_id = g_idle_add (selection_changed_at_idle_callback, container);
 	}
@@ -5974,6 +6007,8 @@ nemo_icon_container_add (NemoIconContainer *container,
 
 	/* Put it on both lists. */
 	details->icons = g_list_prepend (details->icons, icon);
+	icon->link = details->icons;
+	details->a11y_added_link = NULL;
 	details->new_icons = g_list_prepend (details->new_icons, icon);
 
 	g_hash_table_insert (details->icon_set, data, icon);
@@ -6025,10 +6060,10 @@ nemo_icon_container_remove (NemoIconContainer *container,
 	}
 
     gtk_widget_set_tooltip_text (GTK_WIDGET (EEL_CANVAS_ITEM (icon->item)->canvas), "");
+	g_signal_emit (container, signals[ICON_REMOVED], 0, icon->data);
+
 	icon_destroy (container, icon);
 	schedule_redo_layout (container);
-
-	g_signal_emit (container, signals[ICON_REMOVED], 0, icon);
 
 	return TRUE;
 }
@@ -7541,18 +7576,25 @@ nemo_icon_container_set_highlighted_for_clipboard (NemoIconContainer *container,
 	GList *l;
 	NemoIcon *icon;
 	gboolean highlighted_for_clipboard;
+	GHashTable *highlighted;
 
 	g_return_if_fail (NEMO_IS_ICON_CONTAINER (container));
 
+	highlighted = g_hash_table_new (NULL, NULL);
+	for (l = clipboard_icon_data; l != NULL; l = l->next) {
+		g_hash_table_add (highlighted, l->data);
+	}
+
 	for (l = container->details->icons; l != NULL; l = l->next) {
 		icon = l->data;
-		highlighted_for_clipboard = (g_list_find (clipboard_icon_data, icon->data) != NULL);
+		highlighted_for_clipboard = g_hash_table_contains (highlighted, icon->data);
 
 		eel_canvas_item_set (EEL_CANVAS_ITEM (icon->item),
 				     "highlighted-for-clipboard", highlighted_for_clipboard,
 				     NULL);
 	}
 
+	g_hash_table_destroy (highlighted);
 }
 
 /* NemoIconContainerAccessible */
@@ -7717,19 +7759,23 @@ nemo_icon_container_accessible_icon_added_cb (NemoIconContainer *container,
 						  gpointer data)
 {
 	NemoIcon *icon;
-	AtkObject *atk_parent;
-	AtkObject *atk_child;
-	int index;
+	NemoIconContainerDetails *details = container->details;
 
-	icon = g_hash_table_lookup (container->details->icon_set, icon_data);
+	icon = g_hash_table_lookup (details->icon_set, icon_data);
 	if (icon) {
-		atk_parent = ATK_OBJECT (data);
-		atk_child = atk_gobject_accessible_for_object
-			(G_OBJECT (icon->item));
-		index = g_list_index (container->details->icons, icon);
+		/* New icons are at the start of the list and announced from the
+		 * last one to the first, so only count once for all of them. */
+		if (details->a11y_added_link != NULL && icon->link->next == details->a11y_added_link) {
+			details->a11y_added_index--;
+		} else {
+			details->a11y_added_index = g_list_position (details->icons, icon->link);
+		}
+		details->a11y_added_link = icon->link;
 
-		g_signal_emit_by_name (atk_parent, "children_changed::add",
-				       index, atk_child, NULL);
+		/* No child: listeners get it from the index, and without any
+		 * there's no need to create an accessible for each icon. */
+		g_signal_emit_by_name (ATK_OBJECT (data), "children_changed::add",
+				       details->a11y_added_index, NULL, NULL);
 	}
 }
 
@@ -7744,11 +7790,11 @@ nemo_icon_container_accessible_icon_removed_cb (NemoIconContainer *container,
 	int index;
 
 	icon = g_hash_table_lookup (container->details->icon_set, icon_data);
-	if (icon) {
+	if (icon && nemo_icon_canvas_item_has_accessible (icon->item)) {
 		atk_parent = ATK_OBJECT (data);
 		atk_child = atk_gobject_accessible_for_object
 			(G_OBJECT (icon->item));
-		index = g_list_index (container->details->icons, icon);
+		index = g_list_position (container->details->icons, icon->link);
 
 		g_signal_emit_by_name (atk_parent, "children_changed::remove",
 				       index, atk_child, NULL);

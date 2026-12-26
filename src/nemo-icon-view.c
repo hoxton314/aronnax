@@ -514,6 +514,14 @@ nemo_icon_view_file_changed (NemoView *view, NemoFile *file, NemoDirectory *dire
 	icon_view = NEMO_ICON_VIEW (view);
 
 	if (!icon_view->details->is_desktop) {
+		if (nemo_file_is_added (file) &&
+		    nemo_icon_container_add (get_icon_container (icon_view),
+					     NEMO_ICON_CONTAINER_ICON_DATA (file))) {
+			/* It used to have a name we don't show */
+			nemo_file_ref (file);
+			return;
+		}
+
 		nemo_icon_container_request_update
 			(get_icon_container (icon_view),
 			 NEMO_ICON_CONTAINER_ICON_DATA (file));
@@ -1867,14 +1875,10 @@ nemo_icon_view_scroll_event (GtkWidget *widget,
 			event_copy = gdk_event_copy ((GdkEvent *) scroll_event);
 			scroll_event_copy = (GdkEventScroll *) event_copy;
 
-			/* transform vertical integer smooth scroll events into horizontal events */
 			if (scroll_event_copy->direction == GDK_SCROLL_SMOOTH &&
-				   scroll_event_copy->delta_x == 0) {
-				if (scroll_event_copy->delta_y == 1.0) {
-					scroll_event_copy->direction = GDK_SCROLL_DOWN;
-				} else if (scroll_event_copy->delta_y == -1.0) {
-					scroll_event_copy->direction = GDK_SCROLL_UP;
-				}
+			    ABS (scroll_event_copy->delta_y) > ABS (scroll_event_copy->delta_x)) {
+				scroll_event_copy->delta_x = scroll_event_copy->delta_y;
+				scroll_event_copy->delta_y = 0;
 			}
 
 			if (scroll_event_copy->direction == GDK_SCROLL_UP) {
@@ -2014,6 +2018,8 @@ icon_rename_started_cb (NemoIconContainer *container,
 	NemoView *directory_view;
 
 	directory_view = NEMO_VIEW (callback_data);
+	/* Not set yet if it was started by clicking the name again */
+	nemo_view_set_is_renaming (directory_view, TRUE);
 	nemo_clipboard_set_up_editable
 		(GTK_EDITABLE (widget),
 		 nemo_view_get_ui_manager (directory_view),

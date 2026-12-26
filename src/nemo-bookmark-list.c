@@ -218,6 +218,7 @@ do_finalize (GObject *object)
 
     g_clear_handle_id (&self->idle_notify_id, g_source_remove);
 	g_queue_free (self->pending_ops);
+	g_free (self->etag);
 
 	clear_bookmarks (self, self->list);
 
@@ -692,20 +693,45 @@ load_bookmark_metadata_file (NemoBookmarkList *list)
     return ret;
 }
 
+typedef struct {
+    char *etag;
+    GList *list;
+    gboolean unchanged;
+} LoadData;
+
+static void
+load_data_free (LoadData *data)
+{
+    g_free (data->etag);
+    g_free (data);
+}
+
 static void
 load_files_finish (NemoBookmarkList *bookmarks,
                    GObject          *source,
                    GAsyncResult     *res)
 {
     GError *error = NULL;
+    LoadData *data = g_task_get_task_data (G_TASK (res));
 
-    GList *new_list = g_task_propagate_pointer (G_TASK (res), &error);
+    g_task_propagate_boolean (G_TASK (res), &error);
 
     if (error != NULL && !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
         g_warning ("Could not load bookmarks: %s\n", error->message);
         g_error_free (error);
         return;
     }
+
+    g_clear_error (&error);
+
+    if (data->unchanged) {
+        return;
+    }
+
+    GList *new_list = data->list;
+
+    g_free (bookmarks->etag);
+    bookmarks->etag = g_steal_pointer (&data->etag);
 
     DEBUG ("Bookmark list reloaded: %u bookmarks", g_list_length (new_list));
 
@@ -740,9 +766,11 @@ load_files_thread (GTask        *task,
                    GCancellable *cancellable)
 {
     NemoBookmarkList *list = NEMO_BOOKMARK_LIST (source_object);
+    LoadData *data = task_data;
 
     GError *error = NULL;
     GFile *file;
+    g_autofree char *known_etag = g_steal_pointer (&data->etag);
 
     file = nemo_bookmark_list_get_file ();
 
@@ -759,8 +787,17 @@ load_files_thread (GTask        *task,
                               cancellable,
                               &contents,
                               NULL,
-                              NULL,
+                              &data->etag,
                               &error)) {
+
+        /* Usually the monitor reporting our own save */
+        if (known_etag != NULL && g_strcmp0 (known_etag, data->etag) == 0) {
+            data->unchanged = TRUE;
+            g_free (contents);
+            g_object_unref (file);
+            g_task_return_boolean (task, TRUE);
+            return;
+        }
 
         GList *metadata = load_bookmark_metadata_file (list);
 
@@ -805,7 +842,8 @@ load_files_thread (GTask        *task,
         g_free (contents);
         g_strfreev (lines);
 
-        g_task_return_pointer (task, new_list, NULL);
+        data->list = new_list;
+        g_task_return_boolean (task, TRUE);
     } else {
         g_task_return_error (task, error);
     }
@@ -818,21 +856,73 @@ load_files_async (NemoBookmarkList    *self,
                   GAsyncReadyCallback  callback)
 {
     GTask *task;
+    LoadData *data;
 
     g_object_ref (self);
 
+    data = g_new0 (LoadData, 1);
+    data->etag = g_strdup (self->etag);
+
     task = g_task_new (self, NULL, callback, self);
+    g_task_set_task_data (task, data, (GDestroyNotify) load_data_free);
     g_task_run_in_thread (task, load_files_thread);
 
     g_object_unref (task);
 }
 
+typedef struct {
+    GString *bookmarks;
+    GKeyFile *metadata;
+    char *etag;
+} SaveData;
+
 static void
-save_bookmark_metadata_file (NemoBookmarkList *list)
+save_data_free (SaveData *data)
+{
+    g_string_free (data->bookmarks, TRUE);
+    g_key_file_free (data->metadata);
+    g_free (data->etag);
+    g_free (data);
+}
+
+/* The list and the files in it belong to the main thread, so the contents to
+ * save are put together there. */
+static SaveData *
+save_data_new (NemoBookmarkList *list)
+{
+    SaveData *save = g_new0 (SaveData, 1);
+    GList *l;
+
+    save->bookmarks = g_string_new (NULL);
+    save->metadata = g_key_file_new ();
+
+    for (l = list->list; l != NULL; l = l->next) {
+        NemoBookmark *bookmark = NEMO_BOOKMARK (l->data);
+        NemoBookmarkMetadata *data = nemo_bookmark_get_updated_metadata (bookmark);
+        const char *label = nemo_bookmark_get_name (bookmark);
+        char *uri = nemo_bookmark_get_uri (bookmark);
+
+        g_string_append_printf (save->bookmarks, "%s %s\n", uri, label);
+        g_free (uri);
+
+        if (data != NULL && data->emblems != NULL) {
+            g_key_file_set_string_list (save->metadata,
+                                        label,
+                                        KEY_ICON_EMBLEMS,
+                                        (const gchar * const *) data->emblems,
+                                        g_strv_length (data->emblems));
+        }
+
+        nemo_bookmark_metadata_free (data);
+    }
+
+    return save;
+}
+
+static void
+save_bookmark_metadata_file (GKeyFile *kfile)
 {   /* Part of save_files thread */
     GError *error = NULL;
-    GKeyFile *kfile = g_key_file_new ();
-
     gchar *filename;
 
     filename = g_build_filename (g_get_user_config_dir (),
@@ -849,27 +939,6 @@ save_bookmark_metadata_file (NemoBookmarkList *list)
     g_free (path);
     g_object_unref (parent);
 
-    GList *ptr;
-
-    for (ptr = list->list; ptr != NULL; ptr = ptr->next) {
-        NemoBookmark *bookmark = NEMO_BOOKMARK (ptr->data);
-
-        NemoBookmarkMetadata *data = nemo_bookmark_get_updated_metadata (bookmark);
-
-        if (data == NULL)
-            continue;
-
-        if (data->emblems) {
-            g_key_file_set_string_list (kfile,
-                                        nemo_bookmark_get_name (bookmark),
-                                        KEY_ICON_EMBLEMS,
-                                        (const gchar * const *) data->emblems,
-                                        g_strv_length (data->emblems));
-        }
-
-        nemo_bookmark_metadata_free (data);
-    }
-
     if (g_key_file_save_to_file (kfile,
                                  filename,
                                  &error)) {
@@ -880,7 +949,6 @@ save_bookmark_metadata_file (NemoBookmarkList *list)
     }
 
     g_free (filename);
-    g_key_file_free (kfile);
     g_object_unref (file);
 }
 
@@ -890,6 +958,7 @@ save_files_finish (NemoBookmarkList *bookmarks,
                    GAsyncResult     *res)
 {
     GError *error = NULL;
+    SaveData *data = g_task_get_task_data (G_TASK (res));
 
     g_task_propagate_boolean (G_TASK (res), &error);
 
@@ -897,18 +966,11 @@ save_files_finish (NemoBookmarkList *bookmarks,
         g_warning ("Unable to replace contents of the bookmarks file: %s",
         error->message);
         g_error_free (error);
+        return;
     }
 
-    GFile *file = nemo_bookmark_list_get_file ();
-
-    /* re-enable bookmark file monitoring */
-    bookmarks->monitor = g_file_monitor_file (file, 0, NULL, NULL);
-    g_file_monitor_set_rate_limit (bookmarks->monitor, 1000);
-    g_signal_connect (bookmarks->monitor, "changed",
-                      G_CALLBACK (bookmark_monitor_changed_cb),
-                      bookmarks);
-
-    g_object_unref (file);
+    g_free (bookmarks->etag);
+    bookmarks->etag = g_steal_pointer (&data->etag);
 }
 
 static void
@@ -917,37 +979,15 @@ save_files_thread (GTask        *task,
                    gpointer      task_data,
                    GCancellable *cancellable)
 {
-    NemoBookmarkList *bookmarks = NEMO_BOOKMARK_LIST (source_object);
+    SaveData *data = task_data;
 
     GFile *file;
-    GList *l;
-    GString *bookmark_string;
     GFile *parent;
     char *path;
 
-    /* temporarily disable bookmark file monitoring when writing file */
-    if (bookmarks->monitor != NULL) {
-        g_file_monitor_cancel (bookmarks->monitor);
-        bookmarks->monitor = NULL;
-    }
+    save_bookmark_metadata_file (data->metadata);
 
     file = nemo_bookmark_list_get_file ();
-
-    bookmark_string = g_string_new (NULL);
-
-    for (l = bookmarks->list; l; l = l->next) {
-        NemoBookmark *bookmark;
-
-        bookmark = NEMO_BOOKMARK (l->data);
-
-        const char *label;
-        char *uri;
-        label = nemo_bookmark_get_name (bookmark);
-        uri = nemo_bookmark_get_uri (bookmark);
-        g_string_append_printf (bookmark_string,
-                    "%s %s\n", uri, label);
-        g_free (uri);
-    }
 
     parent = g_file_get_parent (file);
     path = g_file_get_path (parent);
@@ -958,12 +998,12 @@ save_files_thread (GTask        *task,
     GError *error = NULL;
 
     if (g_file_replace_contents (file,
-                                 bookmark_string->str,
-                                 bookmark_string->len,
+                                 data->bookmarks->str,
+                                 data->bookmarks->len,
                                  NULL,
                                  FALSE,
                                  0,
-                                 NULL,
+                                 &data->etag,
                                  NULL,
                                  &error)) {
         ensure_proper_file_permissions (file);
@@ -972,11 +1012,7 @@ save_files_thread (GTask        *task,
         g_task_return_error (task, error);
     }
 
-    g_string_free (bookmark_string, TRUE);
-
     g_object_unref (file);
-
-    save_bookmark_metadata_file (bookmarks);
 }
 
 static void
@@ -987,6 +1023,7 @@ save_files_async (NemoBookmarkList    *self,
 
     g_object_ref (self);
     task = g_task_new (self, NULL, callback, self);
+    g_task_set_task_data (task, save_data_new (self), (GDestroyNotify) save_data_free);
     g_task_run_in_thread (task, save_files_thread);
 
     g_object_unref (task);

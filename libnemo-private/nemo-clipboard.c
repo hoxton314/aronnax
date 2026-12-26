@@ -614,7 +614,9 @@ nemo_clipboard_clear_if_colliding_uris (GtkWidget *widget,
 					    GdkAtom copied_files_atom)
 {
 	GtkSelectionData *data;
-	GList *clipboard_item_uris, *l;
+	GList *clipboard_item_uris;
+	const GList *l;
+	GHashTable *clipboard_uris;
 	gboolean collision;
 
 	collision = FALSE;
@@ -627,13 +629,16 @@ nemo_clipboard_clear_if_colliding_uris (GtkWidget *widget,
 	clipboard_item_uris = nemo_clipboard_get_uri_list_from_selection_data (data, NULL,
 										   copied_files_atom);
 
-	for (l = (GList *) item_uris; l; l = l->next) {
-		if (g_list_find_custom ((GList *) item_uris, l->data,
-					(GCompareFunc) g_strcmp0)) {
-			collision = TRUE;
-			break;
-		}
+	clipboard_uris = g_hash_table_new (g_str_hash, g_str_equal);
+	for (l = clipboard_item_uris; l != NULL; l = l->next) {
+		g_hash_table_add (clipboard_uris, l->data);
 	}
+
+	for (l = item_uris; l != NULL && !collision; l = l->next) {
+		collision = g_hash_table_contains (clipboard_uris, l->data);
+	}
+
+	g_hash_table_destroy (clipboard_uris);
 	
 	if (collision) {
 		gtk_clipboard_clear (nemo_clipboard_get (widget));
@@ -642,4 +647,6 @@ nemo_clipboard_clear_if_colliding_uris (GtkWidget *widget,
 	if (clipboard_item_uris) {
 		g_list_free_full (clipboard_item_uris, g_free);
 	}
+
+	gtk_selection_data_free (data);
 }

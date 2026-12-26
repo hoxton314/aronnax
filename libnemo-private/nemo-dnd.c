@@ -226,20 +226,22 @@ nemo_drag_build_selection_list (GtkSelectionData *data)
 		item->uri[len] = 0;
 
 		p++;
-		if (*p == '\n' || *p == '\0') {
+		size -= p - oldp;
+		oldp = p;
+
+		if (size == 0 || *p == '\n' || *p == '\0') {
+			/* No geometry */
 			result = g_list_prepend (result, item);
-			if (p == 0) {
+			if (size == 0) {
 				g_warning ("Invalid x-special/gnome-icon-list data received: "
 					   "missing newline character.");
 				break;
-			} else {
-				oldp = p + 1;
-				continue;
 			}
-		}
 
-		size -= p - oldp;
-		oldp = p;
+			oldp++;
+			size--;
+			continue;
+		}
 
 		/* 2: Decode geometry information.  */
 
@@ -260,6 +262,7 @@ nemo_drag_build_selection_list (GtkSelectionData *data)
 			if (p == NULL) {
 				break;
 			}
+			p++;
 		} else {
 			p += 2;
 		}

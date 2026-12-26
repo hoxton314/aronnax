@@ -61,6 +61,7 @@ struct _NemoProgressInfo
 	gboolean finished;
 	gboolean paused;
     gboolean queued;
+	gboolean incomplete;
 	
 	GSource *idle_source;
 	gboolean source_is_now;
@@ -338,6 +339,30 @@ nemo_progress_info_get_is_paused (NemoProgressInfo *info)
 	g_mutex_unlock (&info->info_lock);
 	
 	return res;
+}
+
+gboolean
+nemo_progress_info_get_is_complete (NemoProgressInfo *info)
+{
+	gboolean res;
+
+	g_mutex_lock (&info->info_lock);
+
+	res = !info->incomplete && !g_cancellable_is_cancelled (info->cancellable);
+
+	g_mutex_unlock (&info->info_lock);
+
+	return res;
+}
+
+void
+nemo_progress_info_set_incomplete (NemoProgressInfo *info)
+{
+	g_mutex_lock (&info->info_lock);
+
+	info->incomplete = TRUE;
+
+	g_mutex_unlock (&info->info_lock);
 }
 
 static gboolean

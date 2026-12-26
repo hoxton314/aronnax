@@ -51,6 +51,10 @@ static GQuark attribute_name_q,
 	attribute_date_modified_q,
     attribute_search_result_count_q;
 
+/* Moving a row means telling the tree view the new order of all of them. Past
+ * this many in one batch of changes, sort once at the end instead. */
+#define MAX_MOVED_ROWS 100
+
 /* msec delay after Loading... dummy row turns into (empty) */
 #define LOADING_TO_EMPTY_DELAY 100
 
@@ -84,11 +88,14 @@ struct NemoListModelDetails {
 
 	GPtrArray *columns;
 
-	GList *highlight_files;
+	GHashTable *highlight_files; /* a set */
     gboolean temp_unsorted;
     gboolean expansion_enabled;
 
     gboolean filter_active;
+
+    gboolean in_changes;
+    guint n_moved_rows;
 };
 
 typedef struct {
@@ -106,6 +113,7 @@ struct FileEntry {
 	FileEntry *parent;
 	GSequence *files;
 	GSequenceIter *ptr;
+	gint filter_match;		/* up to date while the filter is active */
 	guint loaded : 1;
     guint expanding : 1;
     guint ok_to_show_thumb : 1;
@@ -408,8 +416,7 @@ nemo_list_model_get_value (GtkTreeModel *tree_model, GtkTreeIter *iter, int colu
 			nemo_icon_info_unref (icon_info);
 
 			if (model->details->highlight_files != NULL &&
-			    g_list_find_custom (model->details->highlight_files,
-			                        file, (GCompareFunc) nemo_file_compare_location))
+			    g_hash_table_contains (model->details->highlight_files, file))
 			{
 				rendered_icon = eel_create_spotlight_pixbuf (icon);
 
@@ -739,8 +746,8 @@ nemo_list_model_file_entry_compare_func (gconstpointer a,
 		gboolean filtering = model->details->filter_active;
 
 		if (filtering) {
-			gint match1 = nemo_list_model_get_filter_match (model, file_entry1->file);
-			gint match2 = nemo_list_model_get_filter_match (model, file_entry2->file);
+			gint match1 = file_entry1->filter_match;
+			gint match2 = file_entry2->filter_match;
 
 			if (match1 != match2) {
 				return (match1 < match2) ? -1 : 1;
@@ -1057,6 +1064,9 @@ nemo_list_model_add_file (NemoListModel *model, NemoFile *file,
 	file_entry->parent = NULL;
 	file_entry->subdirectory = NULL;
 	file_entry->files = NULL;
+	if (model->details->filter_active) {
+		file_entry->filter_match = nemo_list_model_get_filter_match (model, file);
+	}
     file_entry->ok_to_show_thumb =
         nemo_file_get_load_deferred_attrs (file) == NEMO_FILE_LOAD_DEFERRED_ATTRS_PRELOAD;
 	files = model->details->files;
@@ -1205,15 +1215,22 @@ nemo_list_model_file_changed (NemoListModel *model, NemoFile *file,
 		return;
 	}
 
+	if (model->details->filter_active) {
+		((FileEntry *)g_sequence_get (ptr))->filter_match = nemo_list_model_get_filter_match (model, file);
+	}
+
 	pos_before = g_sequence_iter_get_position (ptr);
 
-        if (!model->details->temp_unsorted)
+        if (!model->details->temp_unsorted && model->details->n_moved_rows <= MAX_MOVED_ROWS)
                 g_sequence_sort_changed (ptr, nemo_list_model_file_entry_compare_func, model);
 
 	pos_after = g_sequence_iter_get_position (ptr);
 
 	if (pos_before != pos_after) {
 		/* The file moved, we need to send rows_reordered */
+		if (model->details->in_changes) {
+			model->details->n_moved_rows++;
+		}
 
 		parent_file_entry = ((FileEntry *)g_sequence_get (ptr))->parent;
 
@@ -1261,6 +1278,24 @@ nemo_list_model_file_changed (NemoListModel *model, NemoFile *file,
     }
 
     gtk_tree_path_free (path);
+}
+
+void
+nemo_list_model_begin_changes (NemoListModel *model)
+{
+	model->details->in_changes = TRUE;
+	model->details->n_moved_rows = 0;
+}
+
+void
+nemo_list_model_end_changes (NemoListModel *model)
+{
+	if (model->details->n_moved_rows > MAX_MOVED_ROWS && !model->details->temp_unsorted) {
+		nemo_list_model_sort (model);
+	}
+
+	model->details->in_changes = FALSE;
+	model->details->n_moved_rows = 0;
 }
 
 gboolean
@@ -1727,14 +1762,27 @@ nemo_list_model_finalize (GObject *object)
 
 	model = NEMO_LIST_MODEL (object);
 
-	if (model->details->highlight_files != NULL) {
-		nemo_file_list_free (model->details->highlight_files);
-		model->details->highlight_files = NULL;
-	}
+	g_clear_pointer (&model->details->highlight_files, g_hash_table_destroy);
 
 	g_free (model->details);
 
 	G_OBJECT_CLASS (nemo_list_model_parent_class)->finalize (object);
+}
+
+static void
+update_filter_match (gpointer data,
+                     gpointer user_data)
+{
+	FileEntry *file_entry = data;
+	NemoListModel *model = user_data;
+
+	if (file_entry->file != NULL) {
+		file_entry->filter_match = nemo_list_model_get_filter_match (model, file_entry->file);
+	}
+
+	if (file_entry->files != NULL) {
+		g_sequence_foreach (file_entry->files, update_filter_match, model);
+	}
 }
 
 void
@@ -1747,6 +1795,10 @@ nemo_list_model_set_filter_active (NemoListModel *model,
 
 	changed = model->details->filter_active != active;
 	model->details->filter_active = active;
+
+	if (active) {
+		g_sequence_foreach (model->details->files, update_filter_match, model);
+	}
 
 	nemo_list_model_sort (model);
 
@@ -1920,19 +1972,27 @@ void
 nemo_list_model_set_highlight_for_files (NemoListModel *model,
 					     GList *files)
 {
-	if (model->details->highlight_files != NULL) {
-		g_list_foreach (model->details->highlight_files,
-		                refresh_row, model);
-		nemo_file_list_free (model->details->highlight_files);
-		model->details->highlight_files = NULL;
-	}
+	GHashTable *old_files = model->details->highlight_files;
+	GList *l;
+
+	model->details->highlight_files = NULL;
 
 	if (files != NULL) {
-		model->details->highlight_files = nemo_file_list_copy (files);
-		g_list_foreach (model->details->highlight_files,
-		                refresh_row, model);
-
+		model->details->highlight_files =
+			g_hash_table_new_full (NULL, NULL, (GDestroyNotify) nemo_file_unref, NULL);
+		for (l = files; l != NULL; l = l->next) {
+			g_hash_table_add (model->details->highlight_files, nemo_file_ref (l->data));
+		}
 	}
+
+	if (old_files != NULL) {
+		l = g_hash_table_get_keys (old_files);
+		g_list_foreach (l, refresh_row, model);
+		g_list_free (l);
+		g_hash_table_destroy (old_files);
+	}
+
+	g_list_foreach (files, refresh_row, model);
 }
 
 void

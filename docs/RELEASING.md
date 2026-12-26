@@ -21,7 +21,8 @@ based on.
    - It renders the AUR `PKGBUILD` with the real sha256 and `.SRCINFO`.
    - It **builds the package with makepkg** and checks it has the key files and nothing that
      collides with the `nemo` package.
-   - It uploads the tarball to the draft release.
+
+   The **upload** job then puts the tarball into the draft release.
 4. Check the draft release, then open the workflow run in *Actions*. The **publish** job waits
    for approval of the `aur` environment, so click **Review deployments → Approve**. It then:
    - publishes the GitHub release

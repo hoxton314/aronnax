@@ -368,6 +368,7 @@ gboolean                nemo_file_is_gone                           (NemoFile   
  * has yet confirmed the existence of a file by that name.
  */
 gboolean                nemo_file_is_not_yet_confirmed              (NemoFile                   *file);
+gboolean                nemo_file_is_added                          (NemoFile                   *file);
 
 /* Simple getting and setting top-level metadata. */
 char *                  nemo_file_get_metadata                      (NemoFile                   *file,

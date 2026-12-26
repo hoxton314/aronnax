@@ -58,6 +58,7 @@ struct _AronnaxPicker {
     gboolean multiple;
     gboolean modal;
     gchar *current_name;
+    gchar **save_names;    /* SAVE_FILES: the names the app will create */
     GFile *start_location;
     gchar *parent_handle;
 
@@ -100,6 +101,7 @@ aronnax_picker_finalize (GObject *object)
     g_free (picker->title);
     g_free (picker->accept_label);
     g_free (picker->current_name);
+    g_strfreev (picker->save_names);
     g_clear_object (&picker->start_location);
     g_free (picker->parent_handle);
     g_ptr_array_unref (picker->filters);
@@ -169,6 +171,13 @@ aronnax_picker_set_current_name (AronnaxPicker *picker, const gchar *name)
 {
     g_free (picker->current_name);
     picker->current_name = g_strdup (name);
+}
+
+void
+aronnax_picker_set_save_names (AronnaxPicker *picker, const gchar *const *names)
+{
+    g_strfreev (picker->save_names);
+    picker->save_names = g_strdupv ((gchar **) names);
 }
 
 void
@@ -294,11 +303,23 @@ file_is_container (NemoFile *file)
            nemo_file_is_mime_type (file, "inode/directory");
 }
 
+/* The name on disk. Launchers show their application's name instead, and remote
+ * files (MTP, cloud drives) can have an opaque id as their real one. */
+static gchar *
+get_file_name (NemoFile *file)
+{
+    if (nemo_file_is_local (file)) {
+        return g_filename_display_name (nemo_file_peek_name (file));
+    }
+
+    return nemo_file_get_display_name (file);
+}
+
 static gboolean
 filter_matches (PickerFilter *filter, NemoFile *file)
 {
     if (filter->patterns->len > 0) {
-        g_autofree gchar *name = nemo_file_get_display_name (file);
+        g_autofree gchar *name = get_file_name (file);
         g_autofree gchar *folded = name != NULL ? g_utf8_casefold (name, -1) : NULL;
 
         for (guint i = 0; folded != NULL && i < filter->patterns->len; i++) {
@@ -330,22 +351,38 @@ filter_matches (PickerFilter *filter, NemoFile *file)
     return filter->patterns->len == 0 && filter->mime_types->len == 0;
 }
 
+/* Apps can only open local paths; the portal drops everything else. gvfs
+ * locations (smb://, sftp://, ...) have a FUSE path while they are mounted.
+ * Returns NULL for places without one, like network:/// or recent:///. */
 static GFile *
-file_to_local (GFile *file)
+location_to_local (GFile *location)
 {
-    g_autofree gchar *path = g_file_get_path (file);
+    g_autofree gchar *path = g_file_get_path (location);
 
-    /* gvfs locations (smb://, sftp://, ...) have a FUSE path while mounted;
-     * apps can only open that one. */
-    if (path != NULL) {
-        return g_file_new_for_path (path);
+    return path != NULL ? g_file_new_for_path (path) : NULL;
+}
+
+/* Same for a file in a view, where recent:/// and trash:/// items know the file
+ * they stand for. */
+static GFile *
+file_to_local (NemoFile *file)
+{
+    g_autoptr(GFile) location = nemo_file_get_location (file);
+    g_autoptr(GFile) target = NULL;
+    GFile *local = location_to_local (location);
+
+    if (local != NULL) {
+        return local;
     }
 
-    return g_object_ref (file);
+    target = nemo_file_get_activation_location (file);
+    return location_to_local (target);
 }
 
 #define PICKER_WINDOW_KEY "aronnax-picker-window"
 #define PICKER_MAX_SCREEN_FRACTION 0.8
+#define MAX_LISTED_NAMES 10
+#define START_CHECK_TIMEOUT_MS 1500
 
 static void
 save_picker_size (NemoWindow *window)
@@ -395,6 +432,13 @@ apply_picker_size (NemoWindow *window)
     gtk_window_resize (GTK_WINDOW (window), width, height);
 }
 
+static gboolean
+destroy_window_idle (gpointer window)
+{
+    gtk_widget_destroy (GTK_WIDGET (window));
+    return G_SOURCE_REMOVE;
+}
+
 static void
 picker_finish (AronnaxPicker *picker, AronnaxPickerResponse response, GList *files)
 {
@@ -417,7 +461,12 @@ picker_finish (AronnaxPicker *picker, AronnaxPickerResponse response, GList *fil
         save_picker_size (window);
         g_signal_handlers_disconnect_by_data (window, picker);
         g_object_set_data (G_OBJECT (window), PICKER_KEY, NULL);
-        gtk_widget_destroy (GTK_WIDGET (window));
+
+        /* This can run inside an event handler of the view that the window
+         * would take down with it. */
+        gtk_widget_hide (GTK_WIDGET (window));
+        g_idle_add_full (G_PRIORITY_DEFAULT_IDLE, destroy_window_idle,
+                         g_object_ref (window), g_object_unref);
     }
 
     g_signal_emit (picker, signals[RESPONSE], 0, response);
@@ -430,31 +479,101 @@ aronnax_picker_cancel (AronnaxPicker *picker)
     picker_finish (picker, ARONNAX_PICKER_RESPONSE_CANCEL, NULL);
 }
 
-static gboolean
-confirm_overwrite (AronnaxPicker *picker, GFile *target)
+/* Runs a modal dialog and destroys it. The request can be closed by the app in
+ * the meantime, which takes the dialog and the picker's window with it: callers
+ * must not go on unless they get the response they need. */
+static gint
+run_dialog (AronnaxPicker *picker, GtkWidget *dialog)
 {
-    g_autofree gchar *name = g_file_get_basename (target);
-    GtkWidget *dialog;
     gint response;
+
+    g_object_ref (picker);
+    g_object_ref (dialog);
+
+    response = gtk_dialog_run (GTK_DIALOG (dialog));
+    gtk_widget_destroy (dialog);
+
+    if (picker->finished) {
+        response = GTK_RESPONSE_NONE;
+    }
+
+    g_object_unref (dialog);
+    g_object_unref (picker);
+
+    return response;
+}
+
+static void
+show_error (AronnaxPicker *picker, const gchar *primary, const gchar *secondary)
+{
+    GtkWidget *dialog;
+
+    dialog = gtk_message_dialog_new (GTK_WINDOW (picker->window),
+                                     GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+                                     GTK_MESSAGE_ERROR,
+                                     GTK_BUTTONS_OK,
+                                     "%s", primary);
+
+    if (secondary != NULL) {
+        gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog), "%s", secondary);
+    }
+
+    run_dialog (picker, dialog);
+}
+
+static void
+show_not_local_error (AronnaxPicker *picker, const gchar *name)
+{
+    g_autofree gchar *primary = g_strdup_printf (_("“%s” can't be used by other applications."), name);
+
+    show_error (picker, primary, _("It has no path on this computer. Choose a location in a local or mounted folder."));
+}
+
+static gboolean
+confirm_overwrite (AronnaxPicker *picker, const gchar *primary, const gchar *secondary)
+{
+    GtkWidget *dialog;
 
     dialog = gtk_message_dialog_new (GTK_WINDOW (picker->window),
                                      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
                                      GTK_MESSAGE_QUESTION,
                                      GTK_BUTTONS_NONE,
-                                     _("A file named “%s” already exists.  Do you want to replace it?"),
-                                     name);
-    gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
-                                              _("Replacing it will overwrite its content."));
+                                     "%s", primary);
+    gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog), "%s", secondary);
     gtk_dialog_add_buttons (GTK_DIALOG (dialog),
                             _("_Cancel"), GTK_RESPONSE_CANCEL,
                             _("_Replace"), GTK_RESPONSE_ACCEPT,
                             NULL);
     gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_CANCEL);
 
-    response = gtk_dialog_run (GTK_DIALOG (dialog));
-    gtk_widget_destroy (dialog);
+    return run_dialog (picker, dialog) == GTK_RESPONSE_ACCEPT;
+}
 
-    return response == GTK_RESPONSE_ACCEPT;
+/* Whether new files can be created in @folder; tells the user why not. */
+static gboolean
+check_target_folder (AronnaxPicker *picker, GFile *folder)
+{
+    g_autoptr(GFileInfo) info = NULL;
+    g_autofree gchar *name = g_file_get_parse_name (folder);
+    g_autofree gchar *primary = NULL;
+
+    info = g_file_query_info (folder,
+                              G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE,
+                              G_FILE_QUERY_INFO_NONE, NULL, NULL);
+
+    if (info == NULL || g_file_info_get_file_type (info) != G_FILE_TYPE_DIRECTORY) {
+        primary = g_strdup_printf (_("The location \"%s\" does not exist."), name);
+        show_error (picker, primary, NULL);
+        return FALSE;
+    }
+
+    if (g_file_info_has_attribute (info, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE) &&
+        !g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE)) {
+        show_error (picker, _("You do not have permissions to access the destination folder."), name);
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 static void
@@ -468,6 +587,7 @@ accept_save (AronnaxPicker *picker)
 {
     g_autoptr(GFile) folder = picker_get_current_folder (picker);
     g_autoptr(GFile) target = NULL;
+    g_autoptr(GFile) local = NULL;
     g_autoptr(GError) error = NULL;
     const gchar *name;
     GFileType type;
@@ -500,34 +620,128 @@ accept_save (AronnaxPicker *picker)
         return;
     }
 
-    if (type != G_FILE_TYPE_UNKNOWN && !confirm_overwrite (picker, target)) {
+    local = location_to_local (target);
+    if (local == NULL) {
+        show_not_local_error (picker, name);
         return;
     }
 
+    if (type == G_FILE_TYPE_UNKNOWN) {
+        g_autoptr(GFile) parent = g_file_get_parent (target);
+
+        if (parent == NULL || !check_target_folder (picker, parent)) {
+            return;
+        }
+    } else {
+        g_autofree gchar *basename = g_file_get_basename (target);
+        g_autofree gchar *display = g_filename_display_name (basename);
+        g_autofree gchar *primary =
+            g_strdup_printf (_("A file named “%s” already exists.  Do you want to replace it?"), display);
+
+        if (!confirm_overwrite (picker, primary, _("Replacing it will overwrite its content."))) {
+            return;
+        }
+    }
+
     picker_finish (picker, ARONNAX_PICKER_RESPONSE_OK,
-                   g_list_prepend (NULL, file_to_local (target)));
+                   g_list_prepend (NULL, g_steal_pointer (&local)));
 }
 
+/* SAVE_FILES: the app writes all its files into @folder without asking, so
+ * whatever they would replace has to be confirmed here. */
 static void
-accept_files (AronnaxPicker *picker, GList *nemo_files)
+accept_save_files (AronnaxPicker *picker, GFile *folder)
+{
+    g_autoptr(GFile) local = location_to_local (folder);
+    g_autoptr(GString) existing = g_string_new (NULL);
+    guint n_existing = 0;
+
+    if (local == NULL) {
+        g_autofree gchar *name = g_file_get_parse_name (folder);
+
+        show_not_local_error (picker, name);
+        return;
+    }
+
+    if (!check_target_folder (picker, folder)) {
+        return;
+    }
+
+    for (gint i = 0; picker->save_names != NULL && picker->save_names[i] != NULL; i++) {
+        g_autoptr(GFile) child = g_file_get_child (folder, picker->save_names[i]);
+        g_autofree gchar *display = g_filename_display_name (picker->save_names[i]);
+        GFileType type = g_file_query_file_type (child, G_FILE_QUERY_INFO_NONE, NULL);
+
+        if (type == G_FILE_TYPE_DIRECTORY) {
+            g_autofree gchar *primary =
+                g_strdup_printf (_("A folder named “%s” already exists here."), display);
+
+            show_error (picker, primary, _("Choose another folder."));
+            return;
+        }
+
+        if (type != G_FILE_TYPE_UNKNOWN) {
+            if (n_existing < MAX_LISTED_NAMES) {
+                g_string_append_printf (existing, "%s%s", n_existing > 0 ? "\n" : "", display);
+            } else if (n_existing == MAX_LISTED_NAMES) {
+                g_string_append (existing, "\n…");
+            }
+
+            n_existing++;
+        }
+    }
+
+    if (n_existing > 0) {
+        g_autofree gchar *primary =
+            g_strdup_printf (ngettext ("%'d file already exists in this folder.  Do you want to replace it?",
+                                       "%'d files already exist in this folder.  Do you want to replace them?",
+                                       n_existing),
+                             n_existing);
+
+        if (!confirm_overwrite (picker, primary, existing->str)) {
+            return;
+        }
+    }
+
+    picker_finish (picker, ARONNAX_PICKER_RESPONSE_OK,
+                   g_list_prepend (NULL, g_steal_pointer (&local)));
+}
+
+/* Finishes with the files (or, when picking folders, the folders) in
+ * @nemo_files; the other kind is left out. */
+static void
+accept_files (AronnaxPicker *picker, GList *nemo_files, gboolean folders)
 {
     GList *files = NULL;
 
     for (GList *l = nemo_files; l != NULL; l = l->next) {
-        g_autoptr(GFile) location = nemo_file_get_location (l->data);
+        GFile *local;
 
-        if (file_is_container (l->data)) {
+        if (file_is_container (l->data) != folders) {
             continue;
         }
 
-        files = g_list_prepend (files, file_to_local (location));
+        local = file_to_local (l->data);
 
-        if (!picker->multiple) {
-            break;
+        if (local == NULL) {
+            g_autofree gchar *name = nemo_file_get_display_name (l->data);
+
+            g_list_free_full (files, g_object_unref);
+            show_not_local_error (picker, name);
+            return;
         }
+
+        files = g_list_prepend (files, local);
     }
 
     if (files == NULL) {
+        return;
+    }
+
+    /* Which one of them is not for us to decide. */
+    if (files->next != NULL && !picker->multiple) {
+        gtk_widget_error_bell (GTK_WIDGET (picker->window));
+        g_list_free_full (files, g_object_unref);
         return;
     }
 
@@ -535,34 +749,70 @@ accept_files (AronnaxPicker *picker, GList *nemo_files)
 }
 
 static void
+count_selection (GList *selection, guint *n_files, guint *n_containers)
+{
+    *n_files = 0;
+    *n_containers = 0;
+
+    for (GList *l = selection; l != NULL; l = l->next) {
+        if (file_is_container (l->data)) {
+            (*n_containers)++;
+        } else {
+            (*n_files)++;
+        }
+    }
+}
+
+static void
 accept (AronnaxPicker *picker)
 {
     GList *selection = picker_get_selection (picker);
+    guint n_files, n_containers;
+
+    count_selection (selection, &n_files, &n_containers);
 
     switch (picker->mode) {
     case ARONNAX_PICKER_OPEN:
         /* A single selected folder is opened, like in every file dialog. */
-        if (selection != NULL && selection->next == NULL && file_is_container (selection->data)) {
+        if (n_files == 0 && n_containers == 1) {
             g_autoptr(GFile) location = nemo_file_get_location (selection->data);
             navigate_to (picker, location);
         } else {
-            accept_files (picker, selection);
+            accept_files (picker, selection, FALSE);
         }
         break;
 
     case ARONNAX_PICKER_OPEN_FOLDER:
+        if (n_containers > 0) {
+            accept_files (picker, selection, TRUE);
+        } else {
+            g_autoptr(GFile) folder = picker_get_current_folder (picker);
+            GFile *local = folder != NULL ? location_to_local (folder) : NULL;
+
+            if (local != NULL) {
+                picker_finish (picker, ARONNAX_PICKER_RESPONSE_OK, g_list_prepend (NULL, local));
+            } else if (folder != NULL) {
+                g_autofree gchar *name = g_file_get_parse_name (folder);
+                show_not_local_error (picker, name);
+            }
+        }
+        break;
+
     case ARONNAX_PICKER_SAVE_FILES: {
         g_autoptr(GFile) folder = NULL;
 
-        if (selection != NULL && selection->next == NULL && file_is_container (selection->data)) {
-            folder = nemo_file_get_location (selection->data);
-        } else {
+        for (GList *l = selection; l != NULL && folder == NULL; l = l->next) {
+            if (file_is_container (l->data)) {
+                folder = nemo_file_get_location (l->data);
+            }
+        }
+
+        if (folder == NULL) {
             folder = picker_get_current_folder (picker);
         }
 
-        if (folder != NULL) {
-            picker_finish (picker, ARONNAX_PICKER_RESPONSE_OK,
-                           g_list_prepend (NULL, file_to_local (folder)));
+        if (folder != NULL && n_containers <= 1) {
+            accept_save_files (picker, folder);
         }
         break;
     }
@@ -579,34 +829,30 @@ static void
 update_accept_sensitivity (AronnaxPicker *picker, GList *selection)
 {
     gboolean sensitive = TRUE;
+    guint n_files, n_containers;
 
     if (picker->accept_button == NULL) {
         return;
     }
 
+    count_selection (selection, &n_files, &n_containers);
+
     switch (picker->mode) {
-    case ARONNAX_PICKER_OPEN: {
-        guint n_files = 0, n_containers = 0;
-
-        for (GList *l = selection; l != NULL; l = l->next) {
-            if (file_is_container (l->data)) {
-                n_containers++;
-            } else {
-                n_files++;
-            }
-        }
-
+    case ARONNAX_PICKER_OPEN:
         sensitive = (n_files == 0 && n_containers == 1) ||
                     (n_files >= 1 && (picker->multiple || n_files == 1));
         break;
-    }
     case ARONNAX_PICKER_SAVE: {
         const gchar *name = gtk_entry_get_text (GTK_ENTRY (picker->name_entry));
         sensitive = name != NULL && name[0] != '\0';
         break;
     }
     case ARONNAX_PICKER_OPEN_FOLDER:
+        /* Without a selection the current folder is picked. */
+        sensitive = picker->multiple || n_containers <= 1;
+        break;
     case ARONNAX_PICKER_SAVE_FILES:
+        sensitive = n_containers <= 1;
         break;
     }
 
@@ -660,8 +906,19 @@ on_filter_changed (GtkComboBox *combo, AronnaxPicker *picker)
 static void
 on_window_destroy (GtkWidget *widget, AronnaxPicker *picker)
 {
+    /* The window's own teardown still runs after this. */
+    g_signal_handlers_disconnect_by_data (widget, picker);
+    g_object_set_data (G_OBJECT (widget), PICKER_KEY, NULL);
+
     picker->window = NULL;
     picker_finish (picker, ARONNAX_PICKER_RESPONSE_CANCEL, NULL);
+}
+
+static gboolean
+on_window_delete (GtkWidget *widget, GdkEvent *event, AronnaxPicker *picker)
+{
+    save_picker_size (picker->window);
+    return GDK_EVENT_PROPAGATE;
 }
 
 static gboolean
@@ -791,6 +1048,27 @@ build_bar (AronnaxPicker *picker)
         gtk_widget_set_size_request (picker->name_entry, 420, -1);
     }
 
+    if (picker->mode == ARONNAX_PICKER_SAVE_FILES && picker->save_names != NULL) {
+        g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func (g_free);
+        g_autofree gchar *text = NULL;
+        g_autofree gchar *tooltip = NULL;
+        GtkWidget *label;
+
+        for (gint i = 0; picker->save_names[i] != NULL; i++) {
+            g_ptr_array_add (names, g_filename_display_name (picker->save_names[i]));
+        }
+        g_ptr_array_add (names, NULL);
+
+        text = g_strjoinv (", ", (gchar **) names->pdata);
+        tooltip = g_strjoinv ("\n", (gchar **) names->pdata);
+
+        label = gtk_label_new (text);
+        gtk_label_set_ellipsize (GTK_LABEL (label), PANGO_ELLIPSIZE_END);
+        gtk_label_set_max_width_chars (GTK_LABEL (label), 60);
+        gtk_widget_set_tooltip_text (label, tooltip);
+        gtk_action_bar_pack_start (GTK_ACTION_BAR (bar), label);
+    }
+
     if (picker->filters->len > 0 && picker->mode != ARONNAX_PICKER_OPEN_FOLDER) {
         gboolean has_all = FALSE;
 
@@ -854,12 +1132,113 @@ focus_name_entry (gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+/* Opens the window at @location, or at the closest parent that can be shown:
+ * apps pass the folder they used last, which may be gone by now, and a new
+ * window that can't load its first folder closes itself. Falls back to the home
+ * folder when nothing below the root is left. */
+typedef struct {
+    AronnaxPicker *picker;
+    GFile *location;
+    gboolean from_home;    /* already fell back to the home folder */
+    gboolean timed_out;    /* the window was opened without waiting */
+    GCancellable *cancellable;
+    guint timeout_id;
+} StartCheck;
+
+static void check_start_location (AronnaxPicker *picker, GFile *location, gboolean from_home);
+
+static void
+open_window_at (AronnaxPicker *picker, GFile *location)
+{
+    navigate_to (picker, location);
+    update_accept_sensitivity (picker, NULL);
+    gtk_window_present (GTK_WINDOW (picker->window));
+
+    if (picker->name_entry != NULL) {
+        focus_name_entry (g_object_ref (picker));
+    }
+}
+
+static gboolean
+start_check_timed_out (gpointer data)
+{
+    StartCheck *check = data;
+
+    check->timeout_id = 0;
+    check->timed_out = TRUE;
+
+    /* This doesn't interrupt a query stuck on a dead mount, so don't wait for
+     * its answer: let the window show that it is loading. */
+    g_cancellable_cancel (check->cancellable);
+
+    if (check->picker->window != NULL) {
+        open_window_at (check->picker, check->location);
+    }
+
+    return G_SOURCE_REMOVE;
+}
+
+static void
+start_checked (GObject *source, GAsyncResult *result, gpointer data)
+{
+    StartCheck *check = data;
+    AronnaxPicker *picker = check->picker;
+    g_autoptr(GFileInfo) info = g_file_query_info_finish (G_FILE (source), result, NULL);
+
+    g_clear_handle_id (&check->timeout_id, g_source_remove);
+
+    if (picker->window != NULL && !check->timed_out) {
+        if (info != NULL &&
+            g_file_info_get_file_type (info) == G_FILE_TYPE_DIRECTORY &&
+            g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_READ) &&
+            g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_EXECUTE)) {
+            open_window_at (picker, check->location);
+        } else {
+            g_autoptr(GFile) parent = g_file_get_parent (check->location);
+
+            /* The root folder is no help to find anything. */
+            if (parent != NULL && g_file_has_parent (parent, NULL)) {
+                check_start_location (picker, parent, check->from_home);
+            } else if (!check->from_home) {
+                g_autoptr(GFile) home = g_file_new_for_path (g_get_home_dir ());
+                check_start_location (picker, home, TRUE);
+            } else {
+                g_autoptr(GFile) root = g_file_new_for_path ("/");
+                open_window_at (picker, root);
+            }
+        }
+    }
+
+    g_object_unref (check->picker);
+    g_object_unref (check->location);
+    g_object_unref (check->cancellable);
+    g_free (check);
+}
+
+static void
+check_start_location (AronnaxPicker *picker, GFile *location, gboolean from_home)
+{
+    StartCheck *check = g_new0 (StartCheck, 1);
+
+    check->picker = g_object_ref (picker);
+    check->location = g_object_ref (location);
+    check->from_home = from_home;
+    check->cancellable = g_cancellable_new ();
+    check->timeout_id = g_timeout_add (START_CHECK_TIMEOUT_MS, start_check_timed_out, check);
+
+    g_file_query_info_async (location,
+                             G_FILE_ATTRIBUTE_STANDARD_TYPE ","
+                             G_FILE_ATTRIBUTE_ACCESS_CAN_READ ","
+                             G_FILE_ATTRIBUTE_ACCESS_CAN_EXECUTE,
+                             G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT,
+                             check->cancellable, start_checked, check);
+}
+
 void
 aronnax_picker_show (AronnaxPicker *picker)
 {
     NemoApplication *app = nemo_application_get_singleton ();
     GtkWidget *grid;
-    g_autoptr(GFile) start = NULL;
 
     g_return_if_fail (picker->window == NULL && !picker->finished);
 
@@ -885,19 +1264,17 @@ aronnax_picker_show (AronnaxPicker *picker)
                                               G_CALLBACK (on_title_changed), picker);
     g_signal_connect (picker->window, "destroy",
                       G_CALLBACK (on_window_destroy), picker);
+    g_signal_connect (picker->window, "delete-event",
+                      G_CALLBACK (on_window_delete), picker);
     g_signal_connect (picker->window, "loading-uri", G_CALLBACK (on_loading_uri), picker);
     g_signal_connect (picker->window, "key-press-event", G_CALLBACK (on_window_key_press), picker);
     g_signal_connect_after (picker->window, "realize", G_CALLBACK (on_window_realize), picker);
 
-    start = picker->start_location != NULL ? g_object_ref (picker->start_location)
-                                           : g_file_new_for_path (g_get_home_dir ());
-    nemo_window_go_to (picker->window, start);
-
-    update_accept_sensitivity (picker, NULL);
-    gtk_window_present (GTK_WINDOW (picker->window));
-
-    if (picker->name_entry != NULL) {
-        focus_name_entry (g_object_ref (picker));
+    if (picker->start_location != NULL) {
+        check_start_location (picker, picker->start_location, FALSE);
+    } else {
+        g_autoptr(GFile) home = g_file_new_for_path (g_get_home_dir ());
+        check_start_location (picker, home, TRUE);
     }
 }
 
@@ -923,7 +1300,7 @@ aronnax_picker_should_show_file (GtkWindow *window, NemoFile *file)
         return TRUE;
     }
 
-    if (picker->mode == ARONNAX_PICKER_OPEN_FOLDER || picker->mode == ARONNAX_PICKER_SAVE_FILES) {
+    if (picker->mode == ARONNAX_PICKER_OPEN_FOLDER) {
         return FALSE;
     }
 
@@ -940,8 +1317,13 @@ aronnax_picker_handle_activation (GtkWindow *window, GList *files)
     AronnaxPicker *picker = aronnax_picker_for_window (window);
     gboolean all_containers = TRUE;
 
-    if (picker == NULL || files == NULL) {
+    if (files == NULL) {
         return FALSE;
+    }
+
+    if (picker == NULL) {
+        /* A picker that is done but not destroyed yet must not open anything. */
+        return aronnax_picker_is_picker_window (window);
     }
 
     for (GList *l = files; l != NULL; l = l->next) {
@@ -958,13 +1340,13 @@ aronnax_picker_handle_activation (GtkWindow *window, GList *files)
 
     switch (picker->mode) {
     case ARONNAX_PICKER_OPEN:
-        accept_files (picker, files);
+        accept_files (picker, files, FALSE);
         break;
 
     case ARONNAX_PICKER_SAVE:
         for (GList *l = files; l != NULL; l = l->next) {
             if (!file_is_container (l->data)) {
-                g_autofree gchar *name = nemo_file_get_display_name (l->data);
+                g_autofree gchar *name = get_file_name (l->data);
                 gtk_entry_set_text (GTK_ENTRY (picker->name_entry), name);
                 accept_save (picker);
                 break;
@@ -991,7 +1373,7 @@ aronnax_picker_selection_changed (GtkWindow *window, GList *selection)
 
     if (picker->mode == ARONNAX_PICKER_SAVE && selection != NULL && selection->next == NULL &&
         !file_is_container (selection->data)) {
-        g_autofree gchar *name = nemo_file_get_display_name (selection->data);
+        g_autofree gchar *name = get_file_name (selection->data);
         gtk_entry_set_text (GTK_ENTRY (picker->name_entry), name);
     }
 

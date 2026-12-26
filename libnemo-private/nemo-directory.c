@@ -113,6 +113,7 @@ nemo_directory_init (NemoDirectory *directory)
 {
 	directory->details = G_TYPE_INSTANCE_GET_PRIVATE ((directory), NEMO_TYPE_DIRECTORY, NemoDirectoryDetails);
 	directory->details->file_hash = g_hash_table_new (g_str_hash, g_str_equal);
+	directory->details->file_monitors = g_hash_table_new (NULL, NULL);
 	directory->details->high_priority_queue = nemo_file_queue_new ();
 	directory->details->low_priority_queue = nemo_file_queue_new ();
 	directory->details->extension_queue = nemo_file_queue_new ();
@@ -161,6 +162,8 @@ nemo_directory_finalize (GObject *object)
 		g_warning ("destroying a NemoDirectory while it's being monitored");
 		g_list_free_full (directory->details->monitor_list, g_free);
 	}
+
+	g_hash_table_destroy (directory->details->file_monitors);
 
 	if (directory->details->monitor != NULL) {
 		nemo_monitor_cancel (directory->details->monitor);
@@ -324,6 +327,7 @@ NemoDirectory *
 nemo_directory_get_internal (GFile *location, gboolean create)
 {
 	NemoDirectory *directory;
+	NemoFile *file;
 	
 	/* Create the hash table first time through. */
 	if (directories == NULL) {
@@ -348,6 +352,12 @@ nemo_directory_get_internal (GFile *location, gboolean create)
 		g_hash_table_insert (directories,
 				     directory->details->location,
 				     directory);
+
+		file = nemo_directory_get_existing_corresponding_file (directory);
+		if (file != NULL) {
+			directory->details->filesystem_use_preview = file->details->filesystem_use_preview;
+			nemo_file_unref (file);
+		}
 	}
 
 	return directory;
@@ -1359,6 +1369,7 @@ nemo_directory_notify_files_moved (GList *file_pairs)
 						 file);
 			collect_parent_directories (parent_directories,
 						    new_directory);
+			unref_list = g_list_prepend (unref_list, file);
 		}
 
 		/* Update any directory objects that are affected. */

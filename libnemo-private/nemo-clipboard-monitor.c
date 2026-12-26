@@ -223,7 +223,6 @@ convert_file_list_to_string (NemoClipboardInfo *info,
 	GString *uris;
 	char *uri, *tmp;
 	GFile *f;
-        guint i;
 	GList *l;
 
 	if (format_for_text) {
@@ -232,7 +231,7 @@ convert_file_list_to_string (NemoClipboardInfo *info,
 		uris = g_string_new (info->cut ? "cut" : "copy");
 	}
 
-        for (i = 0, l = info->files; l != NULL; l = l->next, i++) {
+        for (l = info->files; l != NULL; l = l->next) {
 		uri = nemo_file_get_local_uri (l->data);
 
 		if (format_for_text) {
@@ -248,7 +247,7 @@ convert_file_list_to_string (NemoClipboardInfo *info,
 			}
 
 			/* skip newline for last element */
-			if (i + 1 < g_list_length (info->files)) {
+			if (l->next != NULL) {
 				g_string_append_c (uris, '\n');
 			}
 		} else {

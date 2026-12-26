@@ -56,6 +56,7 @@ struct _NemoProgressUIHandlerPriv {
 
 	XAppStatusIcon *status_icon;
     gboolean should_show_status_icon;
+	gboolean any_incomplete;
 };
 
 G_DEFINE_TYPE (NemoProgressUIHandler, nemo_progress_ui_handler, G_TYPE_OBJECT);
@@ -287,6 +288,10 @@ progress_info_finished_cb (NemoProgressInfo *info,
 	self->priv->active_infos--;
 	self->priv->infos = g_list_remove (self->priv->infos, info);
 
+	if (!nemo_progress_info_get_is_complete (info)) {
+		self->priv->any_incomplete = TRUE;
+	}
+
 	if (self->priv->active_infos > 0) {
 		if (!gtk_widget_get_visible (self->priv->progress_window)) {
 			progress_ui_handler_update_status_icon (self);
@@ -298,8 +303,11 @@ progress_info_finished_cb (NemoProgressInfo *info,
 			gtk_widget_hide (self->priv->progress_window);
 		} else {
 			progress_ui_handler_hide_status (self);
-			progress_ui_handler_show_complete_notification (self);
+			if (!self->priv->any_incomplete) {
+				progress_ui_handler_show_complete_notification (self);
+			}
 		}
+		self->priv->any_incomplete = FALSE;
 	}
 }
 
@@ -317,8 +325,11 @@ progress_info_changed_cb (NemoProgressInfo *info,
             if (nemo_progress_info_get_is_finished (l->data)) {
                 continue;
             }
-            progress = (progress + nemo_progress_info_get_progress (l->data)) / (double) ++i;
+            /* Negative if not known yet */
+            progress += MAX (nemo_progress_info_get_progress (l->data), 0.0);
+            i++;
         }
+        progress /= MAX (i, 1);
         if (progress > 0) {
             int iprogress = progress * 100;
             gchar *str = g_strdup_printf (_("%d%% %s"), iprogress, status);

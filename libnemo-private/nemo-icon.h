@@ -46,6 +46,9 @@ typedef struct {
 	/* Canvas item for the icon. */
 	NemoIconCanvasItem *item;
 
+	/* Link in the container's list of icons. */
+	GList *link;
+
 	/* X/Y coordinates. */
 	double x, y;
 
