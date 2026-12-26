@@ -354,6 +354,8 @@ static void     trash_or_delete_files                          (GtkWindow       
 static void     load_directory                                 (NemoView      *view,
 								NemoDirectory    *directory);
 static void     nemo_view_apply_filter                         (NemoView      *view);
+static void     apply_filter_to_files                          (NemoView      *view,
+								gboolean       matching);
 static void     reset_filter_state                             (NemoView      *view);
 
 static void     nemo_view_merge_menus                      (NemoView      *view);
@@ -11079,8 +11081,11 @@ apply_filter_debounce_cb (gpointer data)
 
     view->details->filter_debounce_id = 0;
 
+    /* Highlighting the matches and sorting by them goes through every file
+     * that's shown, so get rid of the others first. */
+    apply_filter_to_files (view, FALSE);
     NEMO_VIEW_CLASS (G_OBJECT_GET_CLASS (view))->update_filter_text (view, view->details->filter_text);
-    nemo_view_apply_filter (view);
+    apply_filter_to_files (view, TRUE);
 
     if (view->details->filter_active) {
         NEMO_VIEW_CLASS (G_OBJECT_GET_CLASS (view))->select_first (view);
@@ -11450,34 +11455,59 @@ nemo_view_activate_filter (NemoView *view, GdkEventKey *event)
 }
 
 static void
-nemo_view_apply_filter (NemoView *view)
+apply_filter_to_directory (NemoView      *view,
+                           NemoDirectory *directory,
+                           gboolean       matching)
 {
-    NemoDirectory *directory;
     GList *all_files, *l;
 
-    directory = view->details->model;
-
-    if (directory == NULL) {
-        return;
-    }
-
     all_files = nemo_directory_get_file_list (directory);
-
-    g_signal_emit (view, signals[BEGIN_FILE_CHANGES], 0);
 
     for (l = all_files; l != NULL; l = l->next) {
         NemoFile *file = l->data;
 
-        if (nemo_view_should_show_file (view, file)) {
-            g_signal_emit (view, signals[ADD_FILE], 0, file, directory);
-        } else {
-            g_signal_emit (view, signals[REMOVE_FILE], 0, file, directory);
+        if (nemo_view_should_show_file (view, file) == matching) {
+            g_signal_emit (view, signals[matching ? ADD_FILE : REMOVE_FILE], 0, file, directory);
+        }
+    }
+
+    nemo_file_list_free (all_files);
+}
+
+/* Adds the files that match, or removes those that don't. */
+static void
+apply_filter_to_files (NemoView *view,
+                       gboolean  matching)
+{
+    GList *subdirectories, *l;
+
+    if (view->details->model == NULL) {
+        return;
+    }
+
+    subdirectories = nemo_directory_list_copy (view->details->subdirectory_list);
+
+    g_signal_emit (view, signals[BEGIN_FILE_CHANGES], 0);
+
+    apply_filter_to_directory (view, view->details->model, matching);
+
+    for (l = subdirectories; l != NULL; l = l->next) {
+        /* Unloaded if the folder was just removed */
+        if (g_list_find (view->details->subdirectory_list, l->data) != NULL) {
+            apply_filter_to_directory (view, l->data, matching);
         }
     }
 
     g_signal_emit (view, signals[END_FILE_CHANGES], 0);
 
-    nemo_file_list_free (all_files);
+    nemo_directory_list_free (subdirectories);
+}
+
+static void
+nemo_view_apply_filter (NemoView *view)
+{
+    apply_filter_to_files (view, FALSE);
+    apply_filter_to_files (view, TRUE);
 }
 
 static gboolean
