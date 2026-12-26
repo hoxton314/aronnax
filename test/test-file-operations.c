@@ -287,6 +287,51 @@ test_rename_to_path (void)
 }
 
 static void
+test_move_over_itself (void)
+{
+    int i;
+
+    /* The same folder in two places, as with a bind mount */
+    for (i = 0; i < 2; i++) {
+        start ("rmdir dst; ln -s src dst; mkdir src/D; echo x > src/D/x; echo precious > src/f");
+        (i == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/f", "src/D", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
+        run_operations ();
+        g_assert_cmpint (n_conflicts, ==, 0);
+        g_assert_cmpint (n_errors, ==, 2);
+        assert_tree ("src", "D D/x f");
+        assert_contents ("src/f", "precious\n");
+    }
+
+    /* Another name of the same file can be replaced */
+    start ("echo 1 > src/f; ln src/f dst/f; ln src/f src/g; echo 2 > dst/other");
+    nemo_file_operations_copy (files ("src/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (n_conflicts, ==, 1);
+    g_assert_cmpint (n_errors, ==, 0);
+    assert_contents ("dst/f", "1\n");
+    assert_contents ("src/f", "1\n");
+}
+
+/* Only run by hand, in a mount namespace: unshare -rm test-nemo-file-operations */
+static void
+test_move_over_itself_mounted (void)
+{
+    g_autofree char *mounted = NULL;
+
+    start ("echo precious > src/f; mount --bind src dst");
+    mounted = sh ("ls dst");
+    if (g_strcmp0 (mounted, "f") != 0) {
+        g_test_skip ("Can't mount");
+        return;
+    }
+    nemo_file_operations_move (files ("src/f", NULL), NULL, folder ("dst"), NULL, NULL, NULL);
+    run_operations ();
+    g_free (sh ("umount dst"));
+    assert_contents ("src/f", "precious\n");
+    g_assert_cmpint (n_errors, ==, 1);
+}
+
+static void
 test_replace_parent_of_source (void)
 {
     start ("mkdir -p dst/A; echo f > dst/A/f; echo old > dst/f");
@@ -899,6 +944,10 @@ main (int argc, char *argv[])
 
     g_test_add_func ("/file-operations/replace-folder-keeps-link-target", test_replace_folder_keeps_link_target);
     g_test_add_func ("/file-operations/rename-to-path", test_rename_to_path);
+    g_test_add_func ("/file-operations/move-over-itself", test_move_over_itself);
+    if (geteuid () == 0) {
+        g_test_add_func ("/file-operations/move-over-itself-mounted", test_move_over_itself_mounted);
+    }
     g_test_add_func ("/file-operations/replace-parent-of-source", test_replace_parent_of_source);
     g_test_add_func ("/file-operations/merge-into-linked-folder", test_merge_into_linked_folder);
     g_test_add_func ("/file-operations/failed-copy", test_failed_copy);

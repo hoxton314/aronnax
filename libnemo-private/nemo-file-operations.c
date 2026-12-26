@@ -5063,6 +5063,42 @@ move_file (CommonJob *job,
 		g_file_delete (src, job->cancellable, error);
 }
 
+/* Whether both are the same entry of the same folder, which can be mounted in
+ * two places. Two names of a file with hard links are not. */
+static gboolean
+is_same_entry (GFile *a, GFile *b)
+{
+	GStatBuf a_stat, b_stat;
+	char *a_path, *b_path, *a_dir, *b_dir, *a_name, *b_name;
+	gboolean res;
+
+	if (!g_file_is_native (a) || !g_file_is_native (b) ||
+	    !native_file_exists (b, &b_stat) || !native_file_exists (a, &a_stat) ||
+	    a_stat.st_dev != b_stat.st_dev || a_stat.st_ino != b_stat.st_ino) {
+		return FALSE;
+	}
+
+	a_path = g_file_get_path (a);
+	b_path = g_file_get_path (b);
+	a_dir = g_path_get_dirname (a_path);
+	b_dir = g_path_get_dirname (b_path);
+	a_name = g_path_get_basename (a_path);
+	b_name = g_path_get_basename (b_path);
+
+	res = strcmp (a_name, b_name) == 0 &&
+		g_stat (a_dir, &a_stat) == 0 && g_stat (b_dir, &b_stat) == 0 &&
+		a_stat.st_dev == b_stat.st_dev && a_stat.st_ino == b_stat.st_ino;
+
+	g_free (a_path);
+	g_free (b_path);
+	g_free (a_dir);
+	g_free (b_dir);
+	g_free (a_name);
+	g_free (b_name);
+
+	return res;
+}
+
 static gboolean
 test_dir_is_parent (GFile *child, GFile *root)
 {
@@ -5388,7 +5424,7 @@ copy_move_file (CopyMoveJob *copy_job,
 
 	/* Don't allow copying over the source or one of the parents of the source.
 	 */
-	if (test_dir_is_parent (src, dest)) {
+	if (test_dir_is_parent (src, dest) || is_same_entry (src, dest)) {
 		if (job->skip_all_error) {
 			goto out;
 		}
@@ -6193,6 +6229,29 @@ move_file_prepare (CopyMoveJob *move_job,
 			/* do nothing */
 		} else {
 			g_assert_not_reached ();
+		}
+
+		goto out;
+	}
+
+	/* The same folder can be mounted in two places */
+	if (is_same_entry (src, dest)) {
+		if (job->skip_all_error) {
+			goto out;
+		}
+
+		response = run_warning (job,
+					g_strdup (_("You cannot move a file over itself.")),
+					g_strdup (_("The source file would be overwritten by the destination.")),
+					NULL,
+					files_left > 1,
+					GTK_STOCK_CANCEL, SKIP_ALL, SKIP,
+					NULL);
+
+		if (response == 0 || response == GTK_RESPONSE_DELETE_EVENT) {
+			abort_job (job);
+		} else if (response == 1) { /* skip all */
+			job->skip_all_error = TRUE;
 		}
 
 		goto out;
