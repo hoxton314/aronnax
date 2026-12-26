@@ -3516,35 +3516,38 @@ empty_trash_cb (GtkAction           *item,
 	nemo_file_operations_empty_trash (GTK_WIDGET (sidebar->window));
 }
 
+/* Moves to the neighbouring place, skipping headings and collapsed categories */
 static gboolean
 find_prev_or_next_row (NemoPlacesSidebar *sidebar,
 		       GtkTreeIter *iter,
 		       gboolean go_up)
 {
 	GtkTreeModel *model = GTK_TREE_MODEL (sidebar->store_filter);
-	gboolean res;
-	int place_type;
+	GtkTreeIter place = *iter;
+	GtkTreeIter heading;
 
-	if (go_up) {
-		res = gtk_tree_model_iter_previous (model, iter);
-	} else {
-		res = gtk_tree_model_iter_next (model, iter);
+	if (go_up ? gtk_tree_model_iter_previous (model, &place)
+		  : gtk_tree_model_iter_next (model, &place)) {
+		*iter = place;
+		return TRUE;
 	}
 
-	if (res) {
-		gtk_tree_model_get (model, iter,
-				    PLACES_SIDEBAR_COLUMN_ROW_TYPE, &place_type,
-				    -1);
-		if (place_type == PLACES_HEADING) {
-			if (go_up) {
-				res = gtk_tree_model_iter_previous (model, iter);
-			} else {
-				res = gtk_tree_model_iter_next (model, iter);
-			}
+	if (!gtk_tree_model_iter_parent (model, &heading, iter)) {
+		return FALSE;
+	}
+
+	while (go_up ? gtk_tree_model_iter_previous (model, &heading)
+		     : gtk_tree_model_iter_next (model, &heading)) {
+		g_autoptr(GtkTreePath) path = gtk_tree_model_get_path (model, &heading);
+		gint n_places = gtk_tree_model_iter_n_children (model, &heading);
+
+		if (n_places > 0 && gtk_tree_view_row_expanded (sidebar->tree_view, path)) {
+			return gtk_tree_model_iter_nth_child (model, iter, &heading,
+							      go_up ? n_places - 1 : 0);
 		}
 	}
 
-	return res;
+	return FALSE;
 }
 
 static gboolean
