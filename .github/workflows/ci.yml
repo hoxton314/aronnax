@@ -67,12 +67,18 @@ jobs:
           meson setup build --prefix=/usr --buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false -Dgtk_layer_shell=true
           meson compile -C build
 
+      # As a user: root ignores the file permissions some tests rely on.
+      - name: Add a user for the tests
+        run: |
+          useradd -m tester
+          chown -R tester build
+
       # Leaks are not checked: GTK and fontconfig keep a lot until the process ends.
       - name: Test
         env:
           ASAN_OPTIONS: detect_leaks=0
           GDK_BACKEND: x11
-        run: xvfb-run -a meson test -C build --print-errorlogs
+        run: runuser -u tester -- env HOME=/home/tester xvfb-run -a meson test -C build --no-rebuild --print-errorlogs
 
       # Needs the installed schemas and a session bus of its own.
       - name: Test the file chooser portal
@@ -82,9 +88,9 @@ jobs:
         run: |
           meson install -C build --quiet
           # Not xvfb-run: it fails when the X server is gone before it can kill it.
-          Xvfb :99 -screen 0 1280x1024x24 -noreset &
+          runuser -u tester -- Xvfb :99 -screen 0 1280x1024x24 -noreset &
           sleep 2
-          DISPLAY=:99 dbus-run-session -- test/test-portal.py /usr/bin/aronnax
+          runuser -u tester -- env HOME=/home/tester DISPLAY=:99 dbus-run-session -- test/test-portal.py /usr/bin/aronnax
 
   lint:
     runs-on: ubuntu-latest
