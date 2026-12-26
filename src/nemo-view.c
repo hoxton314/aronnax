@@ -2782,7 +2782,8 @@ nemo_view_init (NemoView *view)
 				       NULL);
 
 	view->details->filter_score_cache =
-		g_hash_table_new (g_direct_hash, g_direct_equal);
+		g_hash_table_new_full (g_direct_hash, g_direct_equal,
+				       (GDestroyNotify) nemo_file_unref, NULL);
 
 	gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (view),
 					GTK_POLICY_AUTOMATIC,
@@ -11006,7 +11007,7 @@ nemo_view_get_filter_match (NemoView *view, NemoFile *file)
     if (display_name == NULL) {
         result = NEMO_FILTER_NO_MATCH;
         g_hash_table_insert (view->details->filter_score_cache,
-                             file, GINT_TO_POINTER (result));
+                             nemo_file_ref (file), GINT_TO_POINTER (result));
         return result;
     }
 
@@ -11017,7 +11018,7 @@ nemo_view_get_filter_match (NemoView *view, NemoFile *file)
         g_free (stripped);
         result = NEMO_FILTER_NO_MATCH;
         g_hash_table_insert (view->details->filter_score_cache,
-                             file, GINT_TO_POINTER (result));
+                             nemo_file_ref (file), GINT_TO_POINTER (result));
         return result;
     }
 
@@ -11035,7 +11036,7 @@ nemo_view_get_filter_match (NemoView *view, NemoFile *file)
     }
 
     g_hash_table_insert (view->details->filter_score_cache,
-                         file, GINT_TO_POINTER (result));
+                         nemo_file_ref (file), GINT_TO_POINTER (result));
 
     return result;
 }
