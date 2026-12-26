@@ -177,15 +177,9 @@ nemo_get_user_directory (void)
 char *
 nemo_get_accel_map_file (void)
 {
-	const gchar *override;
+	g_autofree char *user_directory = nemo_get_user_directory ();
 
-	override = g_getenv ("GNOME22_USER_DIR");
-
-	if (override) {
-		return g_build_filename (override, "accels/nemo", NULL);
-	} else {
-		return g_build_filename (g_get_home_dir (), ".gnome2/accels/nemo", NULL);
-	}
+	return g_build_filename (user_directory, "accels", NULL);
 }
 
 /**

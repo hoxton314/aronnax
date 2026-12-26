@@ -40,7 +40,9 @@ main (int argc, char *argv[])
 	eel_make_warnings_and_criticals_stop_in_debugger ();
 	
 
-	gtk_init (&argc, &argv);
+	if (!gtk_init_check (&argc, &argv)) {
+		return 77; /* Skipped: there is no display */
+	}
 
 	/* Run the checks for eel twice. */
 

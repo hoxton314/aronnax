@@ -330,11 +330,9 @@ action_about_nemo_callback (GtkAction *action,
 	date = g_date_time_new_now_local ();
 
 	gtk_show_about_dialog (GTK_WINDOW (user_data),
-			       "program-name", _("Nemo"),
+			       "program-name", "Aronnax",
 			       "version", VERSION,
-			       "comments", _("Nemo lets you organize "
-					     "files and folders, both on "
-					     "your computer and online."),
+			       "comments", _("Access and organize files"),
 			       "license", license_trans,
 			       "wrap-license", TRUE,
 			      "logo-icon-name", "folder",

@@ -3,8 +3,8 @@ name: Release
 # Push a tag `vX.Y.Z` (matching the version in meson.build):
 #   1. `draft` checks the version and creates a DRAFT GitHub release.
 #   2. `linux` builds on Arch, stages the source tarball, renders the AUR PKGBUILD with the real
-#      checksum, builds the package with makepkg (and checks it does not collide with nemo) and
-#      uploads the tarball to the draft.
+#      checksum and builds the package with makepkg (and checks it does not collide with nemo);
+#      `upload` puts the tarball into the draft.
 #   3. `publish` waits for manual approval (environment `aur`), then publishes the GitHub
 #      release and pushes the PKGBUILD to the AUR. Releasing to the AUR only after the draft
 #      is public matters: draft assets cannot be downloaded by makepkg.
@@ -17,8 +17,10 @@ on:
     tags:
       - 'v*'
 
+# Actions are pinned to commits (a tag can be moved), and only jobs that change the release get
+# a token that can write.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -26,12 +28,16 @@ concurrency:
 jobs:
   draft:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Check the tag matches the meson.build version
         id: version
@@ -69,11 +75,13 @@ jobs:
       - name: Install git
         run: pacman -Syu --noconfirm --needed git
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install build dependencies
         run: |
-          .github/scripts/install-deps.sh github-cli
+          .github/scripts/install-deps.sh
           pacman -Fy --noconfirm
 
       # makepkg refuses to run as root, which the container is. The pre-release tarball is
@@ -92,7 +100,7 @@ jobs:
             runuser -u builder -- .github/scripts/test-pkgbuild.sh /tmp/release "$VERSION"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release
           path: |
@@ -102,24 +110,36 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
+  upload:
+    needs: [draft, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: release
+
       - name: Upload the tarball to the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.draft.outputs.version }}
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          gh release upload "$GITHUB_REF_NAME" "/tmp/release/aronnax-${VERSION}.tar.gz" -R "$GITHUB_REPOSITORY" --clobber
+        run: gh release upload "$GITHUB_REF_NAME" "release/aronnax-${VERSION}.tar.gz" -R "$GITHUB_REPOSITORY" --clobber
 
   publish:
-    needs: [draft, linux]
+    needs: [draft, upload]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     # Protected environment: requires a reviewer to approve before this job starts.
     environment:
       name: aur
       url: https://aur.archlinux.org/packages/aronnax
 
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release
           path: release
@@ -149,7 +169,7 @@ jobs:
 
       - name: Publish to AUR
         if: needs.draft.outputs.prerelease != 'true'
-        uses: KSXGitHub/github-actions-deploy-aur@v4.1.2
+        uses: KSXGitHub/github-actions-deploy-aur@abe8ac26b51011c88be58c8809fd2ac674068ea5 # v4.1.2
         with:
           pkgname: aronnax
           pkgbuild: ./release/aur/PKGBUILD

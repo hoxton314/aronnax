@@ -29,8 +29,9 @@
 
 #include <gtk/gtk.h>
 
-/* Open up a new terminal, optionally passing in a command to execute */
-void          eel_gnome_open_terminal_on_screen                       (const char               *command,
-								       GdkScreen                *screen);
+/* Run a command, given as an argument vector, in a new terminal */
+gboolean      eel_gnome_open_terminal_on_screen                       (const char * const       *command,
+								       GdkScreen                *screen,
+								       GError                  **error);
 								 
 #endif /* EEL_GNOME_EXTENSIONS_H */

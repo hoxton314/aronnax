@@ -368,7 +368,18 @@ init_gtk_accels (void)
     /* load accelerator map, and register save callback */
     accel_map_filename = nemo_get_accel_map_file ();
     if (accel_map_filename) {
-        gtk_accel_map_load (accel_map_filename);
+        /* Take over the shortcuts that were shared with Nemo, once. */
+        if (!g_file_test (accel_map_filename, G_FILE_TEST_EXISTS)) {
+            g_autofree gchar *nemo_filename = g_build_filename (g_get_home_dir (), ".gnome2/accels/nemo", NULL);
+
+            if (g_file_test (nemo_filename, G_FILE_TEST_EXISTS)) {
+                gtk_accel_map_load (nemo_filename);
+                gtk_accel_map_save (accel_map_filename);
+            }
+        } else {
+            gtk_accel_map_load (accel_map_filename);
+        }
+
         g_free (accel_map_filename);
     }
 

@@ -891,7 +891,7 @@ nemo_main_application_local_command_line (GApplication *application,
 		  "Show the version of the program.", NULL },
 		{ "geometry", 'g', 0, G_OPTION_ARG_STRING, &self->priv->geometry,
 		  "Create the initial window with the given geometry. "
-             "Examples: nemo --geometry=+100+100, nemo --geometry=600x400, nemo --geometry=600x400+100+100.", "GEOMETRY" },
+             "Examples: " NEMO_APP_NAME " --geometry=+100+100, " NEMO_APP_NAME " --geometry=600x400, " NEMO_APP_NAME " --geometry=600x400+100+100.", "GEOMETRY" },
 		{ "no-default-window", 'n', 0, G_OPTION_ARG_NONE, &no_default_window,
 		  "Only create windows for explicitly specified URIs.", NULL },
         { "no-desktop", '\0', 0, G_OPTION_ARG_NONE, &no_desktop_ignored,
@@ -905,9 +905,9 @@ nemo_main_application_local_command_line (GApplication *application,
 		{ "fix-cache", '\0', 0, G_OPTION_ARG_NONE, &fix_cache,
 		  "Repair the user thumbnail cache - this can be useful if you're having trouble with file thumbnails.  Must be run as root", NULL },
         { "debug", 0, 0, G_OPTION_ARG_NONE, &debug,
-          "Enable debugging code.  Example usage: 'NEMO_DEBUG=Actions,Window nemo --debug'.  Use NEMO_DEBUG=help for more topics.", NULL },
+          "Enable debugging code.  Example usage: 'NEMO_DEBUG=Actions,Window " NEMO_APP_NAME " --debug'.  Use NEMO_DEBUG=help for more topics.", NULL },
 		{ "quit", 'q', 0, G_OPTION_ARG_NONE, &kill_shell, 
-		  "Quit Nemo.", NULL },
+		  "Quit Aronnax.", NULL },
 		{ G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_STRING_ARRAY, &remaining, NULL,  "[URI...]" },
 
 		{ NULL }
@@ -921,10 +921,13 @@ nemo_main_application_local_command_line (GApplication *application,
 
 	context = g_option_context_new (("\n\nBrowse the file system with the file manager"));
 	g_option_context_add_main_entries (context, options, NULL);
-	g_option_context_add_group (context, gtk_get_option_group (TRUE));
-
 	argv = *arguments;
 	argc = g_strv_length (argv);
+
+	/* This group opens the display, which root may not have access to (e.g. on Wayland,
+	 * when it was started by pkexec). Fixing the cache doesn't need it. */
+	g_option_context_add_group (context,
+				    gtk_get_option_group (!g_strv_contains ((const gchar * const *) argv, "--fix-cache")));
 
 	if (!g_option_context_parse (context, &argc, &argv, &error)) {
 		g_printerr ("Could not parse arguments: %s\n", error->message);
@@ -935,13 +938,13 @@ nemo_main_application_local_command_line (GApplication *application,
 	}
 
 	if (version) {
-		g_print ("nemo " VERSION "\n");
+		g_print (NEMO_APP_NAME " " VERSION "\n");
 		goto out;
 	}
 
     if (debug) {
 #if (GLIB_CHECK_VERSION(2,80,0))
-        const gchar* const domains[] = { "Nemo", NULL };
+        const gchar* const domains[] = { G_LOG_DOMAIN, NULL };
         g_log_writer_default_set_debug_domains (domains);
 #else
         g_setenv ("G_MESSAGES_DEBUG", "all", TRUE);

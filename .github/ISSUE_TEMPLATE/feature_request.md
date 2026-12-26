@@ -1,12 +1,12 @@
 ---
-name: Feature request (OBSOLETE)
-about: Feature requests are no longer accepted here, please use https://github.com/orgs/linuxmint/discussions instead.
-title: ""
-labels: ["FEATURE REQUEST"]
+name: Feature request
+about: Suggest something Aronnax should do, as a file manager or as the file chooser
+title: ''
+labels: ''
 assignees: ''
 
 ---
 
-Please use:
+**What would you like to do, and what gets in the way today?**
 
-https://github.com/orgs/linuxmint/discussions
+**How should it work?**

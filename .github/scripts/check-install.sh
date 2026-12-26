@@ -10,7 +10,7 @@ list=${1:?file list}
 
 for f in usr/bin/aronnax \
          usr/share/applications/aronnax.desktop \
-         usr/share/dbus-1/services/aronnax.service \
+         usr/share/dbus-1/services/org.Aronnax.service \
          usr/share/glib-2.0/schemas/org.aronnax.gschema.xml \
          usr/share/xdg-desktop-portal/portals/aronnax.portal \
          usr/lib/pkgconfig/libaronnax-extension.pc; do
