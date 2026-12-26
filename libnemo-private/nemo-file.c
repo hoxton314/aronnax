@@ -1817,8 +1817,10 @@ rename_get_info_callback (GObject *source_object,
 		 */
 		existing_file = nemo_directory_find_file_by_name (directory, new_name);
 		if (existing_file != NULL && existing_file != op->file) {
+			nemo_file_ref (existing_file);
 			nemo_file_mark_gone (existing_file);
 			nemo_file_changed (existing_file);
+			nemo_file_unref (existing_file);
 		}
 
 		old_uri = nemo_file_get_uri (op->file);
