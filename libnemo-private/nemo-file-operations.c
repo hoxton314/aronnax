@@ -4068,21 +4068,25 @@ remove_target_recursively (CommonJob *job,
 	stop = FALSE;
 
 	error = NULL;
-	enumerator = g_file_enumerate_children (file,
-						G_FILE_ATTRIBUTE_STANDARD_NAME,
-						G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
-						job->cancellable,
-						&error);
+	enumerator = NULL;
+	/* Listing a link to a folder lists the folder it points to, whose
+	 * contents must stay. */
+	if (is_dir (file)) {
+		enumerator = g_file_enumerate_children (file,
+							G_FILE_ATTRIBUTE_STANDARD_NAME,
+							G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+							job->cancellable,
+							&error);
+	}
 	if (enumerator) {
 		error = NULL;
 
-		while (!job_aborted (job) &&
-		       (info = g_file_enumerator_next_file (enumerator, job->cancellable, &error)) != NULL) {
+		while (!stop && !job_aborted (job) &&
+		       (info = g_file_enumerator_next_file (enumerator, job->cancellable, NULL)) != NULL) {
 			child = g_file_get_child (file,
 						  g_file_info_get_name (info));
 			if (!remove_target_recursively (job, src, toplevel_dest, child)) {
 				stop = TRUE;
-				break;
 			}
 			g_object_unref (child);
 			g_object_unref (info);
@@ -4090,10 +4094,8 @@ remove_target_recursively (CommonJob *job,
 		g_file_enumerator_close (enumerator, job->cancellable, NULL);
 		g_object_unref (enumerator);
 
-	} else if (IS_IO_ERROR (error, NOT_DIRECTORY)) {
+	} else if (error == NULL) {
 		/* Not a dir, continue */
-		g_error_free (error);
-
 	} else if (IS_IO_ERROR (error, CANCELLED)) {
 		g_error_free (error);
 	} else {
@@ -4730,7 +4732,9 @@ copy_move_file (CopyMoveJob *copy_job,
 
 		g_error_free (error);
 
-		if (remove_target_recursively (job, src, dest, dest)) {
+		/* After a rename in the conflict dialog, dest can be a parent of src */
+		if (!test_dir_is_parent (src, dest) &&
+		    remove_target_recursively (job, src, dest, dest)) {
 			goto retry;
 		}
 	}

@@ -1,0 +1,274 @@
+/* Runs real file operations on a scratch directory, without a display.
+ *
+ * nemo-file-operations.c is included rather than linked, so that its dialogs
+ * can be answered here instead of being shown. */
+
+#include <config.h>
+#include <gio/gio.h>
+#include <glib/gstdio.h>
+#include <signal.h>
+#include <sys/resource.h>
+
+static gboolean test_send_to_mainloop (GIOSchedulerJob *job,
+                                       GSourceFunc      func,
+                                       gpointer         user_data,
+                                       GDestroyNotify   notify);
+
+#define g_io_scheduler_job_send_to_mainloop test_send_to_mainloop
+#include "../libnemo-private/nemo-file-operations.c"
+#undef g_io_scheduler_job_send_to_mainloop
+
+#include <libnemo-private/nemo-progress-info-manager.h>
+
+static char *scratch;
+static GObject *progress_manager;
+
+/* How the dialogs are answered, and how many there were */
+static int conflict_answer;
+static const char *conflict_name;
+static const char *error_answer;
+static gboolean replace_after_rename;
+static int n_conflicts;
+static int n_errors;
+
+static gboolean
+test_send_to_mainloop (GIOSchedulerJob *job,
+                       GSourceFunc      func,
+                       gpointer         user_data,
+                       GDestroyNotify   notify)
+{
+    if (func == do_run_conflict_dialog) {
+        ConflictDialogData *data = user_data;
+
+        g_assert_cmpint (++n_conflicts, <, 20);
+        data->resp_data->id = conflict_answer;
+        data->resp_data->new_name = g_strdup (conflict_name);
+        /* A refused name is asked for again */
+        if (conflict_answer == CONFLICT_RESPONSE_RENAME) {
+            conflict_answer = replace_after_rename ? CONFLICT_RESPONSE_REPLACE : CONFLICT_RESPONSE_SKIP;
+        }
+        return FALSE;
+    }
+
+    if (func == do_run_simple_dialog) {
+        RunSimpleDialogData *data = user_data;
+
+        g_test_message ("dialog: %s %s %s", data->primary_text, data->secondary_text, data->details_text);
+        n_errors++;
+        for (data->result = 0; data->button_titles[data->result] != NULL; data->result++) {
+            if (g_strcmp0 (data->button_titles[data->result], error_answer) == 0) {
+                return FALSE;
+            }
+        }
+        data->result = 0;
+        return FALSE;
+    }
+
+    return g_io_scheduler_job_send_to_mainloop (job, func, user_data, notify);
+}
+
+static gboolean
+timed_out (gpointer data)
+{
+    g_error ("Timed out waiting for a file operation");
+    return FALSE;
+}
+
+/* Runs the main loop until every operation has finished. Undo starts some of
+ * its work from a thread, so also wait for the undo manager to settle. */
+static void
+run_operations (void)
+{
+    guint timeout = g_timeout_add_seconds (30, timed_out, NULL);
+    gint64 quiet_since = g_get_monotonic_time ();
+
+    while (g_get_monotonic_time () - quiet_since < 100 * 1000) {
+        if (g_main_context_iteration (NULL, FALSE) ||
+            nemo_progress_info_manager_get_all_infos (NEMO_PROGRESS_INFO_MANAGER (progress_manager)) != NULL) {
+            quiet_since = g_get_monotonic_time ();
+        }
+        g_usleep (500);
+    }
+    g_source_remove (timeout);
+}
+
+static void
+undo (void)
+{
+    g_assert_cmpint (nemo_file_undo_manager_get_state (), ==, NEMO_FILE_UNDO_MANAGER_STATE_UNDO);
+    nemo_file_undo_manager_undo (NULL);
+    run_operations ();
+}
+
+static void
+redo (void)
+{
+    g_assert_cmpint (nemo_file_undo_manager_get_state (), ==, NEMO_FILE_UNDO_MANAGER_STATE_REDO);
+    nemo_file_undo_manager_redo (NULL);
+    run_operations ();
+}
+
+/* Runs a shell command in the scratch directory and returns its output */
+static char *
+sh (const char *command)
+{
+    g_autofree char *line = g_strdup_printf ("cd '%s' && { %s; }", scratch, command);
+    const char *argv[] = { "sh", "-c", line, NULL };
+    g_autoptr (GError) error = NULL;
+    char *out = NULL;
+
+    g_spawn_sync (NULL, (char **) argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, &out, NULL, NULL, &error);
+    g_assert_no_error (error);
+    return g_strchomp (out);
+}
+
+static GFile *
+file (const char *path)
+{
+    return g_file_new_build_filename (scratch, path, NULL);
+}
+
+static GList *
+files (const char *first, ...)
+{
+    GList *list = NULL;
+    const char *path;
+    va_list args;
+
+    va_start (args, first);
+    for (path = first; path != NULL; path = va_arg (args, const char *)) {
+        list = g_list_append (list, file (path));
+    }
+    va_end (args);
+    return list;
+}
+
+/* Everything below a directory, links marked with '@' */
+static void
+assert_tree (const char *dir, const char *expected)
+{
+    g_autofree char *command = g_strdup_printf ("cd '%s' && find . -mindepth 1 -type l -printf '%%P@\\n' -o -mindepth 1 -printf '%%P\\n' "
+                                                "| LC_ALL=C sort | tr '\\n' ' '", dir);
+    g_autofree char *tree = sh (command);
+
+    g_assert_cmpstr (tree, ==, expected);
+}
+
+static void
+assert_contents (const char *path, const char *expected)
+{
+    g_autofree char *full = g_build_filename (scratch, path, NULL);
+    g_autofree char *contents = NULL;
+
+    g_assert_true (g_file_get_contents (full, &contents, NULL, NULL));
+    g_assert_cmpstr (contents, ==, expected);
+}
+
+static void
+start (const char *setup)
+{
+    g_free (sh ("rm -rf ./* .Trash* && mkdir src dst"));
+    g_free (sh (setup));
+    conflict_answer = CONFLICT_RESPONSE_REPLACE;
+    conflict_name = NULL;
+    replace_after_rename = FALSE;
+    error_answer = SKIP;
+    n_conflicts = n_errors = 0;
+    nemo_file_undo_manager_set_action (NULL);
+}
+
+static void
+test_replace_folder_keeps_link_target (void)
+{
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        start ("echo f > src/x; mkdir -p dst/x/sub real; echo precious > real/precious; "
+               "ln -s ../../real dst/x/link; echo old > dst/x/sub/old");
+        (i == 0 ? nemo_file_operations_copy : nemo_file_operations_move) (files ("src/x", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+        run_operations ();
+        assert_contents ("real/precious", "precious\n");
+        assert_contents ("dst/x", "f\n");
+        g_assert_cmpint (n_errors, ==, 0);
+    }
+}
+
+static void
+test_replace_parent_of_source (void)
+{
+    start ("mkdir -p dst/A; echo f > dst/A/f; echo old > dst/f");
+    conflict_answer = CONFLICT_RESPONSE_RENAME;
+    conflict_name = "A";
+    replace_after_rename = TRUE;
+    nemo_file_operations_copy (files ("dst/A/f", NULL), NULL, file ("dst"), NULL, NULL, NULL);
+    run_operations ();
+    assert_contents ("dst/A/f", "f\n");
+}
+
+static void
+test_trash_keeps_similar_favorites (void)
+{
+    XAppFavorites *favorites = xapp_favorites_get_default ();
+    g_autoptr (GFile) sibling = file ("src/report-2025");
+    g_autoptr (GFile) child = file ("src/report/child");
+    g_autofree char *sibling_uri = g_file_get_uri (sibling);
+    g_autofree char *child_uri = g_file_get_uri (child);
+
+    start ("echo a > src/report-2025; mkdir src/report; echo b > src/report/child");
+    xapp_favorites_add (favorites, sibling_uri);
+    xapp_favorites_add (favorites, child_uri);
+    while (xapp_favorites_get_n_favorites (favorites) < 2) {
+        g_main_context_iteration (NULL, TRUE);
+    }
+    nemo_file_operations_trash_or_delete (files ("src/report", NULL), NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (xapp_favorites_get_n_favorites (favorites), ==, 1);
+    xapp_favorites_remove (favorites, sibling_uri);
+}
+
+int
+main (int argc, char *argv[])
+{
+    g_autofree char *top = g_dir_make_tmp ("nemo-test-XXXXXX", NULL);
+    g_autofree char *home = g_build_filename (top, "home", NULL);
+    g_autofree char *schemas = g_build_filename (top, "schemas", NULL);
+    g_autofree char *compile = g_strdup_printf ("glib-compile-schemas --targetdir='%s' '%s'", schemas, SCHEMA_DIR);
+    g_autofree char *cleanup = g_strdup_printf ("chmod -R u+rwx '%s' && rm -rf '%s'", top, top);
+    int result;
+
+    /* Nothing here may reach the user's session, settings or trash */
+    g_setenv ("HOME", home, TRUE);
+    g_setenv ("XDG_DATA_HOME", home, TRUE);
+    g_setenv ("XDG_CONFIG_HOME", home, TRUE);
+    g_setenv ("XDG_CACHE_HOME", home, TRUE);
+    g_setenv ("GIO_USE_VFS", "local", TRUE);
+    g_setenv ("GSETTINGS_BACKEND", "memory", TRUE);
+    g_setenv ("GSETTINGS_SCHEMA_DIR", schemas, TRUE);
+    g_setenv ("DBUS_SESSION_BUS_ADDRESS", "disabled:", TRUE);
+    g_setenv ("DBUS_SYSTEM_BUS_ADDRESS", "disabled:", TRUE);
+
+    scratch = g_build_filename (top, "scratch", NULL);
+    g_mkdir (home, 0700);
+    g_mkdir (schemas, 0700);
+    g_mkdir (scratch, 0700);
+    g_assert_true (g_spawn_command_line_sync (compile, NULL, NULL, NULL, NULL));
+
+    g_test_init (&argc, &argv, NULL);
+    /* No session bus to inhibit suspend on, no trash:/// to monitor */
+    g_log_set_always_fatal (G_LOG_FATAL_MASK | G_LOG_LEVEL_ERROR);
+
+    nemo_global_preferences_init ();
+    g_settings_set_boolean (nemo_preferences, NEMO_PREFERENCES_CONFIRM_TRASH, FALSE);
+    /* The application's progress window keeps this alive */
+    progress_manager = G_OBJECT (nemo_progress_info_manager_new ());
+
+    g_test_add_func ("/file-operations/replace-folder-keeps-link-target", test_replace_folder_keeps_link_target);
+    g_test_add_func ("/file-operations/replace-parent-of-source", test_replace_parent_of_source);
+    g_test_add_func ("/file-operations/trash-keeps-similar-favorites", test_trash_keeps_similar_favorites);
+
+    result = g_test_run ();
+    if (system (cleanup) != 0) {
+        g_printerr ("Could not remove %s\n", top);
+    }
+    return result;
+}

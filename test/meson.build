@@ -35,3 +35,13 @@ test('Content Search test',
   ),
   args: []
 )
+
+test('File operations test',
+  executable('test-nemo-file-operations',
+    [ 'test-file-operations.c' ],
+    include_directories: [ rootInclude, ],
+    dependencies: [ gtk, nemo_private, xapp ],
+    c_args: [ nemo_definitions, '-DSCHEMA_DIR="@0@"'.format(meson.project_source_root() / 'libnemo-private') ],
+  ),
+  timeout: 60,
+)
