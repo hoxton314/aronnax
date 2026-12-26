@@ -1,8 +1,13 @@
 
 foreach man : ['', '-desktop', '-connect-server']
-  install_data('nemo' + man + '.1',
+  custom_target('man' + man,
+    input: 'nemo' + man + '.1',
+    output: app_name + man + '.1',
+    command: [ sed, '-E', '-f', aronnax_names, '@INPUT@' ],
+    capture: true,
+    depend_files: aronnax_names,
+    install: true,
     install_dir: get_option('mandir') / 'man1',
-    rename: app_name + man + '.1',
   )
 endforeach
 

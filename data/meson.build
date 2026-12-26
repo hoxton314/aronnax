@@ -4,6 +4,7 @@
 # and keep upstream merges conflict-free) and rewritten at build time.
 
 sed = find_program('sed')
+aronnax_names = files('aronnax-names.sed')
 
 # Main launcher: own name, icon and WM class; drop the translated "Files"
 # names of the main entry so it isn't shown as a second "Files" app.
@@ -70,6 +71,10 @@ custom_target('polkit-policy',
   output: 'org.@0@.root.policy'.format(app_name),
   command: [sed,
     '-e', 's/"org.nemo.root"/"org.@0@.root"/'.format(app_name),
+    '-e', 's/Nemo/Aronnax/',
+    '-e', 's|linuxmint/nemo|hoxton314/aronnax|',
+    '-e', 's|<message .*|<message>Authentication is required to run Aronnax as root</message>|',
+    '-e', 's|<icon_name>.*<|<icon_name>@0@<|'.format(app_name),
     '-e', 's|@bindir@/nemo<|@0@/@1@<|'.format(dataConf.get('bindir'), app_name),
     '@INPUT@'],
   capture: true,
