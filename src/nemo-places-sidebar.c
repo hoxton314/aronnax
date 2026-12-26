@@ -150,6 +150,7 @@ typedef struct {
 
     gint bookmark_breakpoint;
     guint expand_timeout_source;
+    guint hide_bookmarks_timeout_id;
     guint popup_menu_action_index;
     guint update_places_on_idle_id;
 
@@ -2308,6 +2309,8 @@ idle_hide_bookmarks (gpointer user_data)
 {
     NemoPlacesSidebar *sidebar = NEMO_PLACES_SIDEBAR (user_data);
 
+    sidebar->hide_bookmarks_timeout_id = 0;
+
     if (sidebar->in_drag) {
         sidebar->in_drag = FALSE;
         gtk_tree_model_filter_refilter (GTK_TREE_MODEL_FILTER (sidebar->store_filter));
@@ -2465,7 +2468,8 @@ out:
 	gtk_drag_finish (context, success, FALSE, time);
 	gtk_tree_path_free (tree_path);
 
-    g_timeout_add (250, (GSourceFunc) idle_hide_bookmarks, sidebar);
+    g_clear_handle_id (&sidebar->hide_bookmarks_timeout_id, g_source_remove);
+    sidebar->hide_bookmarks_timeout_id = g_timeout_add (250, (GSourceFunc) idle_hide_bookmarks, sidebar);
 }
 
 static gboolean
@@ -4757,27 +4761,27 @@ nemo_places_sidebar_init (NemoPlacesSidebar *sidebar)
                              G_CALLBACK (query_tooltip_callback), sidebar, 0);
     gtk_widget_set_has_tooltip (GTK_WIDGET (tree_view), TRUE);
 
-	g_signal_connect_swapped (nemo_preferences, "changed::" NEMO_PREFERENCES_DESKTOP_IS_HOME_DIR,
-				  G_CALLBACK(desktop_setting_changed_callback),
-				  sidebar);
+	g_signal_connect_object (nemo_preferences, "changed::" NEMO_PREFERENCES_DESKTOP_IS_HOME_DIR,
+				 G_CALLBACK(desktop_setting_changed_callback),
+				 sidebar, G_CONNECT_SWAPPED);
 
-	g_signal_connect_swapped (nemo_desktop_preferences, "changed::" NEMO_PREFERENCES_SHOW_DESKTOP,
-				  G_CALLBACK(desktop_setting_changed_callback),
-				  sidebar);
+	g_signal_connect_object (nemo_desktop_preferences, "changed::" NEMO_PREFERENCES_SHOW_DESKTOP,
+				 G_CALLBACK(desktop_setting_changed_callback),
+				 sidebar, G_CONNECT_SWAPPED);
 
-    g_signal_connect_swapped (cinnamon_privacy_preferences, "changed::" NEMO_PREFERENCES_RECENT_ENABLED,
+    g_signal_connect_object (cinnamon_privacy_preferences, "changed::" NEMO_PREFERENCES_RECENT_ENABLED,
                   G_CALLBACK(desktop_setting_changed_callback),
-                  sidebar);
+                  sidebar, G_CONNECT_SWAPPED);
 
 	g_signal_connect_object (nemo_trash_monitor_get (),
 				 "trash_state_changed",
 				 G_CALLBACK (trash_state_changed_cb),
 				 sidebar, 0);
 
-    g_signal_connect_swapped (xapp_favorites_get_default (),
-                              "changed",
-                              G_CALLBACK (favorites_changed_cb),
-                              sidebar);
+    g_signal_connect_object (xapp_favorites_get_default (),
+                             "changed",
+                             G_CALLBACK (favorites_changed_cb),
+                             sidebar, G_CONNECT_SWAPPED);
 }
 
 static void
@@ -4796,6 +4800,8 @@ nemo_places_sidebar_dispose (GObject *object)
 	free_drag_data (sidebar);
 
     g_clear_handle_id (&sidebar->actions_changed_idle_id, g_source_remove);
+    g_clear_handle_id (&sidebar->expand_timeout_source, g_source_remove);
+    g_clear_handle_id (&sidebar->hide_bookmarks_timeout_id, g_source_remove);
 
 	if (sidebar->bookmarks_changed_id != 0) {
 		g_signal_handler_disconnect (sidebar->bookmarks,
@@ -4829,26 +4835,6 @@ nemo_places_sidebar_dispose (GObject *object)
 					      (gpointer *) &sidebar->go_to_after_mount_slot);
 		sidebar->go_to_after_mount_slot = NULL;
 	}
-
-    g_signal_handlers_disconnect_by_func (nemo_window_state,
-                                          breakpoint_changed_cb,
-                                          sidebar);
-
-	g_signal_handlers_disconnect_by_func (nemo_preferences,
-					      desktop_setting_changed_callback,
-					      sidebar);
-
-	g_signal_handlers_disconnect_by_func (gnome_background_preferences,
-					      desktop_setting_changed_callback,
-					      sidebar);
-
-    g_signal_handlers_disconnect_by_func (cinnamon_privacy_preferences,
-                          desktop_setting_changed_callback,
-                          sidebar);
-
-    g_signal_handlers_disconnect_by_func (xapp_favorites_get_default (),
-                                          favorites_changed_cb,
-                                          sidebar);
 
 	if (sidebar->volume_monitor != NULL) {
 		g_signal_handlers_disconnect_by_func (sidebar->volume_monitor,
@@ -4939,8 +4925,8 @@ nemo_places_sidebar_set_parent_window (NemoPlacesSidebar *sidebar,
     }
 
     sidebar->bookmark_breakpoint = breakpoint;
-    g_signal_connect_swapped (nemo_window_state, "changed::" NEMO_PREFERENCES_SIDEBAR_BOOKMARK_BREAKPOINT,
-                              G_CALLBACK (breakpoint_changed_cb), sidebar);
+    g_signal_connect_object (nemo_window_state, "changed::" NEMO_PREFERENCES_SIDEBAR_BOOKMARK_BREAKPOINT,
+                             G_CALLBACK (breakpoint_changed_cb), sidebar, G_CONNECT_SWAPPED);
 
 	sidebar->bookmarks_changed_id =
 		g_signal_connect_swapped (sidebar->bookmarks, "changed",
@@ -4978,8 +4964,8 @@ nemo_places_sidebar_set_parent_window (NemoPlacesSidebar *sidebar,
 	g_signal_connect_object (sidebar->volume_monitor, "drive_changed",
 				 G_CALLBACK (drive_changed_callback), sidebar, 0);
 
-	g_signal_connect_swapped (nemo_preferences, "changed::" NEMO_PREFERENCES_ALWAYS_USE_BROWSER,
-				 G_CALLBACK (reset_menu), sidebar);
+	g_signal_connect_object (nemo_preferences, "changed::" NEMO_PREFERENCES_ALWAYS_USE_BROWSER,
+				 G_CALLBACK (reset_menu), sidebar, G_CONNECT_SWAPPED);
 	update_places (sidebar);
 }
 
