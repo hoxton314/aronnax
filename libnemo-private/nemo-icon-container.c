@@ -2856,6 +2856,7 @@ finalize (GObject *object)
 	details->icon_set = NULL;
 
 	g_free (details->font);
+	g_clear_pointer (&details->label_font, pango_font_description_free);
 	g_free (details->filter_highlight_text);
 
 	if (details->a11y_item_action_queue != NULL) {
@@ -3030,6 +3031,28 @@ toplevel_touch_event (GtkWidget         *toplevel,
     return GDK_EVENT_PROPAGATE;
 }
 
+/* Whether the font changed since the last time this was called */
+static gboolean
+update_label_font (NemoIconContainer *container)
+{
+	NemoIconContainerDetails *details = container->details;
+	PangoContext *context = gtk_widget_get_pango_context (GTK_WIDGET (container));
+	const PangoFontDescription *font = pango_context_get_font_description (context);
+	double resolution = pango_cairo_context_get_resolution (context);
+
+	if (details->label_font != NULL &&
+	    details->label_resolution == resolution &&
+	    pango_font_description_equal (details->label_font, font)) {
+		return FALSE;
+	}
+
+	g_clear_pointer (&details->label_font, pango_font_description_free);
+	details->label_font = pango_font_description_copy (font);
+	details->label_resolution = resolution;
+
+	return TRUE;
+}
+
 static void
 realize (GtkWidget *widget)
 {
@@ -3039,6 +3062,8 @@ realize (GtkWidget *widget)
 	GTK_WIDGET_CLASS (nemo_icon_container_parent_class)->realize (widget);
 
 	container = NEMO_ICON_CONTAINER (widget);
+
+	update_label_font (container);
 
 	/* Set up DnD.  */
 	nemo_icon_dnd_init (container);
@@ -3100,7 +3125,11 @@ style_updated (GtkWidget *widget)
 		GTK_WIDGET_CLASS (nemo_icon_container_parent_class)->style_updated (widget);
 	}
 
-	refresh_icons_if_realized (container);
+	/* The style is also updated whenever the window gains or loses focus.
+	 * That takes no more than a redraw, which happens anyway. */
+	if (gtk_widget_get_realized (widget) && update_label_font (container)) {
+		refresh_icons_if_realized (container);
+	}
 }
 
 static gboolean
