@@ -74,8 +74,7 @@ timed_out (gpointer data)
     return FALSE;
 }
 
-/* Runs the main loop until every operation has finished. Undo starts some of
- * its work from a thread, so also wait for the undo manager to settle. */
+/* Runs the main loop until every operation has finished */
 static void
 run_operations (void)
 {
@@ -97,7 +96,10 @@ undo (void)
 {
     g_assert_cmpint (nemo_file_undo_manager_get_state (), ==, NEMO_FILE_UNDO_MANAGER_STATE_UNDO);
     nemo_file_undo_manager_undo (NULL);
-    run_operations ();
+    /* Some of it is done in a thread, which nothing else tells about */
+    while (nemo_file_undo_manager_get_state () == NEMO_FILE_UNDO_MANAGER_STATE_NONE) {
+        run_operations ();
+    }
 }
 
 static void
@@ -527,6 +529,28 @@ test_undo_after_skip (void)
     assert_tree ("src", "f");
 }
 
+static void
+test_undo_permissions (void)
+{
+    const char *modes = "find src/foo | LC_ALL=C sort | xargs stat -c %a | tr '\\n' ' '";
+    g_autoptr (GFile) dir = file ("src/foo");
+    g_autofree char *uri = g_file_get_uri (dir);
+    g_autofree char *changed = NULL;
+    g_autofree char *undone = NULL;
+
+    start ("mkdir -p src/foo/sub; echo a > src/foo/a; echo b > src/foo/sub/b; "
+           "chmod 640 src/foo/a; chmod 600 src/foo/sub/b; chmod 600 src/foo; chmod 700 src/foo; chmod 750 src/foo/sub");
+    g_free (sh ("chmod 600 src/foo"));
+    nemo_file_set_permissions_recursive (uri, 0444, 0777, 0755, 0777, NULL, NULL);
+    run_operations ();
+    changed = sh (modes);
+    g_assert_cmpstr (changed, ==, "755 444 755 444");
+    undo ();
+    /* The folder was not accessible before */
+    undone = sh ("stat -c %a src/foo; chmod 700 src/foo; stat -c %a src/foo/a src/foo/sub src/foo/sub/b");
+    g_assert_cmpstr (undone, ==, "600\n640\n750\n600");
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -577,6 +601,7 @@ main (int argc, char *argv[])
     g_test_add_func ("/file-operations/undo-redo-move", test_undo_redo_move);
     g_test_add_func ("/file-operations/undo-move-across-filesystems", test_undo_move_across_filesystems);
     g_test_add_func ("/file-operations/undo-after-skip", test_undo_after_skip);
+    g_test_add_func ("/file-operations/undo-permissions", test_undo_permissions);
     g_test_add_func ("/file-operations/trash-keeps-similar-favorites", test_trash_keeps_similar_favorites);
 
     result = g_test_run ();
