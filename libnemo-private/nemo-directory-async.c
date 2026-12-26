@@ -4135,8 +4135,9 @@ filesystem_info_state_free (FilesystemInfoState *state)
 static void
 got_filesystem_info (FilesystemInfoState *state, GFileInfo *info)
 {
-	NemoDirectory *directory;
+	NemoDirectory *directory, *contents;
 	NemoFile *file;
+	GFile *location;
 
 	/* careful here, info may be NULL */
 
@@ -4153,6 +4154,14 @@ got_filesystem_info (FilesystemInfoState *state, GFileInfo *info)
 			g_file_info_get_attribute_uint32 (info, G_FILE_ATTRIBUTE_FILESYSTEM_USE_PREVIEW);
 		file->details->filesystem_readonly = 
 			g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_FILESYSTEM_READONLY);
+
+		location = nemo_file_get_location (file);
+		contents = nemo_directory_get_existing (location);
+		if (contents != NULL) {
+			contents->details->filesystem_use_preview = file->details->filesystem_use_preview;
+			nemo_directory_unref (contents);
+		}
+		g_object_unref (location);
 	}
 	
 	nemo_directory_async_state_changed (directory);

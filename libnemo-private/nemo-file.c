@@ -4460,18 +4460,11 @@ get_custom_icon (NemoFile *file)
 GFilesystemPreviewType
 nemo_file_get_filesystem_use_preview (NemoFile *file)
 {
-	GFilesystemPreviewType use_preview;
-	NemoFile *parent;
-
-	parent = nemo_file_get_parent (file);
-	if (parent != NULL) {
-		use_preview = parent->details->filesystem_use_preview;
-		g_object_unref (parent);
-	} else {
-		use_preview = 0;
+	if (nemo_file_is_self_owned (file)) {
+		return G_FILESYSTEM_PREVIEW_TYPE_IF_ALWAYS;
 	}
 
-	return use_preview;
+	return file->details->directory->details->filesystem_use_preview;
 }
 
 static gboolean

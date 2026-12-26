@@ -327,6 +327,7 @@ NemoDirectory *
 nemo_directory_get_internal (GFile *location, gboolean create)
 {
 	NemoDirectory *directory;
+	NemoFile *file;
 	
 	/* Create the hash table first time through. */
 	if (directories == NULL) {
@@ -351,6 +352,12 @@ nemo_directory_get_internal (GFile *location, gboolean create)
 		g_hash_table_insert (directories,
 				     directory->details->location,
 				     directory);
+
+		file = nemo_directory_get_existing_corresponding_file (directory);
+		if (file != NULL) {
+			directory->details->filesystem_use_preview = file->details->filesystem_use_preview;
+			nemo_file_unref (file);
+		}
 	}
 
 	return directory;
