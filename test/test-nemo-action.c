@@ -167,6 +167,50 @@ test_exec_nested_shell (Fixture *f, gconstpointer data)
     assert_run (f, "sh -c 'DIR/dump \"$@\"' sh %F %f", "", NASTY, "<", f->dir, "/" NASTY ">\n<" NASTY ">\n");
 }
 
+
+static gboolean
+is_visible (Fixture *f, const gchar *keys, const gchar *name)
+{
+    g_autofree gchar *expanded = NULL;
+    g_autoptr (NemoAction) action = NULL;
+    g_autoptr (GString) str = g_string_new (keys);
+    g_autoptr (GFile) dir = g_file_new_for_path (f->dir);
+    NemoFile *file = get_file (f, name);
+    NemoFile *parent = nemo_file_get (dir);
+    GList selection = { file, NULL, NULL };
+
+    g_string_replace (str, "DIR", f->dir, 0);
+    expanded = g_strdup_printf ("Exec=true\n%s", str->str);
+    action = make_action (f, expanded);
+    g_assert_nonnull (action);
+
+    while (g_main_context_iteration (NULL, FALSE));
+
+    nemo_action_update_display_state (action, &selection, parent, FALSE, NULL);
+
+    nemo_file_unref (file);
+    nemo_file_unref (parent);
+
+    return gtk_action_get_visible (GTK_ACTION (action));
+}
+
+static void
+test_gsettings_condition (Fixture *f, gconstpointer data)
+{
+    g_assert_true (is_visible (f, "Conditions=gsettings org.aronnax.preferences enable-delete b eq true;", "a"));
+    g_assert_false (is_visible (f, "Conditions=gsettings org.aronnax.preferences enable-delete b eq false;", "a"));
+
+    g_test_expect_message ("Aronnax", G_LOG_LEVEL_WARNING, "*no setting*");
+    g_assert_false (is_visible (f, "Conditions=gsettings org.example.missing some-key;", "a"));
+    g_test_expect_message ("Aronnax", G_LOG_LEVEL_WARNING, "*no setting*");
+    g_assert_false (is_visible (f, "Conditions=gsettings org.aronnax.preferences missing-key;", "a"));
+
+    /* A schema that needs a path */
+    g_test_expect_message ("Aronnax", G_LOG_LEVEL_WARNING, "*no setting*");
+    g_assert_false (is_visible (f, "Conditions=gsettings org.cinnamon.desktop.keybindings.custom-keybinding name;", "a"));
+    g_test_assert_expected_messages ();
+}
+
 #define add(path, func) g_test_add (path, Fixture, NULL, set_up, func, tear_down)
 
 int
@@ -182,6 +226,8 @@ main (int argc, char *argv[])
     add ("/action/exec/unquoted", test_exec_unquoted);
     add ("/action/exec/quoted", test_exec_quoted);
     add ("/action/exec/nested-shell", test_exec_nested_shell);
+
+    add ("/action/condition/gsettings", test_gsettings_condition);
 
     return g_test_run ();
 }

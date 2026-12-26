@@ -58,6 +58,7 @@ typedef struct {
     guint gsettings_recalc_timeout_id;
     gboolean dbus_satisfied;
     gboolean gsettings_satisfied;
+    gboolean gsettings_missing;
     gboolean escape_underscores;
     gboolean expanding_command;
     gchar open_quote;
@@ -397,7 +398,7 @@ recalc_gsettings_conditions (NemoAction *action)
 
     DEBUG ("Recalculating gsettings conditions for %s", action->key_file_path);
 
-    pass = TRUE;
+    pass = !priv->gsettings_missing;
 
     for (l = priv->gsettings; l != NULL; l = l->next) {
         GSettingsCondition *cond;
@@ -510,6 +511,7 @@ setup_gsettings_condition (NemoAction *action,
     GSettingsSchema *schema;
     gchar **split;
     gint len;
+    gboolean found = FALSE;
 
     split = g_strsplit (condition, " ", 6);
     len = g_strv_length (split);
@@ -537,7 +539,8 @@ setup_gsettings_condition (NemoAction *action,
     schema_source = g_settings_schema_source_get_default();
     schema = g_settings_schema_source_lookup (schema_source, split[GSETTINGS_SCHEMA_INDEX], TRUE);
 
-    if (schema) {
+    /* g_settings_new() aborts for a schema without a fixed path. */
+    if (schema && g_settings_schema_get_path (schema) != NULL) {
         GSettings *settings;
         gchar **keys;
         gint i;
@@ -568,15 +571,22 @@ setup_gsettings_condition (NemoAction *action,
 
                 g_free (signal_string);
 
+                found = TRUE;
                 break;
             }
         }
 
         g_object_unref (settings);
         g_strfreev (keys);
-        g_settings_schema_unref (schema);
     }
 
+    if (!found) {
+        g_warning ("Action '%s' won't be shown, there is no setting for its condition: %s",
+                   action->key_file_path, condition);
+        priv->gsettings_missing = TRUE;
+    }
+
+    g_clear_pointer (&schema, g_settings_schema_unref);
     g_strfreev (split);
 }
 
