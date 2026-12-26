@@ -734,6 +734,17 @@ test_progress_is_complete (void)
     }
 }
 
+static void
+test_delete (void)
+{
+    start ("mkdir -p src/foo/sub real; echo a > src/foo/a; echo b > src/foo/sub/b; echo x > real/x; ln -s ../../real src/foo/link");
+    nemo_file_operations_delete (files ("src/foo", NULL), NULL, NULL, NULL);
+    run_operations ();
+    g_assert_cmpint (n_errors, ==, 0);
+    assert_tree ("src", "");
+    assert_tree ("real", "x");
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -790,6 +801,7 @@ main (int argc, char *argv[])
     g_test_add_func ("/file-operations/undo-permissions", test_undo_permissions);
     g_test_add_func ("/file-operations/copy-file-with-name", test_copy_file_with_name);
     g_test_add_func ("/file-operations/progress-is-complete", test_progress_is_complete);
+    g_test_add_func ("/file-operations/delete", test_delete);
     g_test_add_func ("/file-operations/fat-names", test_fat_names);
     g_test_add_func ("/file-operations/trash-keeps-similar-favorites", test_trash_keeps_similar_favorites);
 

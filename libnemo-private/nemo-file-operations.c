@@ -2823,10 +2823,11 @@ report_count_progress (CommonJob *job,
 		       source_info->num_files, source_info->num_bytes);
 		break;
 	case OP_KIND_DELETE:
-		s = f (ngettext("Preparing to delete %'d file (%S)",
-		                "Preparing to delete %'d files (%S)",
-		                source_info->num_files),
-		       source_info->num_files, source_info->num_bytes);
+		/* The size isn't known, see scan_dir() */
+		s = f (ngettext ("%'d file left to delete",
+				 "%'d files left to delete",
+				 source_info->num_files),
+		       source_info->num_files);
 		break;
 	case OP_KIND_TRASH:
     case OP_KIND_EMPTY_TRASH:
@@ -2854,7 +2855,9 @@ count_file (GFileInfo *info,
 	    SourceInfo *source_info)
 {
 	source_info->num_files += 1;
-	source_info->num_bytes += g_file_info_get_size (info);
+	if (g_file_info_has_attribute (info, G_FILE_ATTRIBUTE_STANDARD_SIZE)) {
+		source_info->num_bytes += g_file_info_get_size (info);
+	}
 
 	if (source_info->num_files_since_progress++ > 100) {
 		report_count_progress (job, source_info);
@@ -2902,7 +2905,11 @@ scan_dir (GFile *dir,
 
  retry:
 	error = NULL;
+	/* Without the size, GIO doesn't need to stat each file. */
 	enumerator = g_file_enumerate_children (dir,
+						source_info->op == OP_KIND_DELETE ?
+						G_FILE_ATTRIBUTE_STANDARD_NAME","
+						G_FILE_ATTRIBUTE_STANDARD_TYPE :
 						G_FILE_ATTRIBUTE_STANDARD_NAME","
 						G_FILE_ATTRIBUTE_STANDARD_TYPE","
 						G_FILE_ATTRIBUTE_STANDARD_SIZE,
